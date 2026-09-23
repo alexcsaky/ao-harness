@@ -7,7 +7,7 @@ Brief: "Accept when a one-hour run can be reconstructed call by call from the lo
 2. Plug the laptop in and stop it sleeping for the run: `powercfg /change standby-timeout-ac 0` (undo afterwards with `powercfg /change standby-timeout-ac 30`, or your usual value).
 3. Start inside working hours (08:00–18:00 Pacific, Mon–Fri), or add `--ignore-hours` (recorded in the manifest).
 
-## Run (about 60 minutes, hard cap $5)
+## Run (60 minutes, 20-minute heartbeat = 3 wakes, about $3.30 expected, hard cap $5)
 ```
 uv run ao run config/conditions/operon_m0.yaml --duration 60m
 ```

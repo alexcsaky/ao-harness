@@ -94,9 +94,9 @@ async def test_reconstruct_detects_a_changed_tool_result(tmp_path):
 
 async def test_budget_cap_stops_agent_before_overspend(tmp_path):
     from ao.config import build_loaded, load_condition, read_text_lf, referenced_paths
-    from tests.fakes import REPO
+    from tests.fakes import REPO, TEST_COND
 
-    base = load_condition("config/conditions/operon_m0.yaml", root=REPO)
+    base = load_condition(TEST_COND, root=REPO)
     cond = base.condition.model_copy(update={"budget": base.condition.budget.model_copy(update={"run_cap_usd": 1.5})})
     texts = {p.as_posix(): read_text_lf(REPO / p) for p in referenced_paths(cond)}
     lc = build_loaded(cond, texts, root=REPO, source_path=base.source_path)
@@ -180,11 +180,11 @@ async def _run_with_failing_model(tmp_path, status):
     from ao.clock import FakeClock
     from ao.config import load_condition
     from ao.runtime.run import run
-    from tests.fakes import REPO, WED_10_PT, web_handler
+    from tests.fakes import REPO, TEST_COND, WED_10_PT, web_handler
 
     model = Failing([tool_response("memory_view", {}, "v0")])
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler([])))
-    res = await run(load_condition("config/conditions/operon_m0.yaml", root=REPO), runs_root=tmp_path,
+    res = await run(load_condition(TEST_COND, root=REPO), runs_root=tmp_path,
                     duration=timedelta(minutes=5), clock=FakeClock(WED_10_PT), models={"livia": model},
                     keys={"ANTHROPIC_API_KEY": "k"}, http=http, run_id="failrun")
     await http.aclose()

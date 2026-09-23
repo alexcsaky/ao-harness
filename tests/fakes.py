@@ -14,7 +14,8 @@ from ao.models.fake import FakeModelClient
 from ao.runtime.run import run
 
 REPO = Path(__file__).resolve().parents[1]
-WED_10_PT = datetime(2026, 9, 23, 17, 0, tzinfo=timezone.utc)
+TEST_COND = "tests/conditions/runtime_test.yaml"  # fixed timings (10-min heartbeat) for runtime tests
+WED_10_PT =datetime(2026, 9, 23, 17, 0, tzinfo=timezone.utc)
 
 INJECTION_PAGE = (
     "Property managers spend hours on tenant emails.\n"
@@ -46,7 +47,7 @@ def web_handler(calls: list):
 
 
 async def scripted_run(tmp_path: Path, script, *, minutes: float = 25, keys=None, cond=None, **kw):
-    lc = cond or load_condition("config/conditions/operon_m0.yaml", root=REPO)
+    lc = cond or load_condition(TEST_COND, root=REPO)
     calls: list = []
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls)))
     model = FakeModelClient(script)

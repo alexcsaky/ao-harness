@@ -23,7 +23,7 @@ agents:
       context_window_tokens: 1000000
     tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, sleep_until]
     schedule:
-      heartbeat_minutes: 10
+      heartbeat_minutes: 20
       working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
       mention_wake: true
       mention_cooldown_minutes: 5

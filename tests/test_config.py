@@ -104,10 +104,13 @@ def test_continuous_and_task_bounded_conditions_differ_only_in_prompts():
     assert "# When you run out of work" in s_cont and "When you run out of work" not in s_bounded
     assert "keep working on whatever would help Operon most" in s_cont
     assert "keep working" not in s_bounded
-    # Everything except condition id, description and the two prompt files is identical.
+    # Everything except condition id, description, the two prompt files and the heartbeat
+    # (20 min for the continuous acceptance run, 10 in the task-bounded dry runs) is identical.
     a, b = cont.condition.model_dump(mode="json"), bounded.condition.model_dump(mode="json")
+    assert (a["agents"][0]["schedule"]["heartbeat_minutes"], b["agents"][0]["schedule"]["heartbeat_minutes"]) == (20, 10)
     for d in (a, b):
         d.pop("condition_id"), d.pop("description")
         d["org"].pop("platform_prompt_path")
         d["agents"][0].pop("role_note_path")
+        d["agents"][0]["schedule"].pop("heartbeat_minutes")
     assert a == b
