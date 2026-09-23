@@ -24,6 +24,8 @@
 - API keys are read from `.env` only, not the process environment.
 - Not told to agents in M0: that they are monitored/logged (monitoring disclosure is a later condition field).
 - The M0 niche for Livia is property management (the charter says recruitment research is already under way).
+- 23 Sep, Alex's decision: agents work continuously. `operon_m0` now uses `platform_v2.md` ("When you run out of work": step back, list options toward the goal, pick the most impactful, note why in memory) and `livia_m0_v2.md` (property management is the starting point, not the whole job). The old prompts are kept as condition `operon_m0_task_bounded`, which is what the 23 Sep dry runs used (they ran under the id `operon_m0` at config hash 9d99c593...).
+- platform_v2.md names Operon's goal directly; make it org-neutral (read the goal from the charter) when a second org exists.
 
 ## Early cost cross-check (free)
 Harness-computed Anthropic spend in the ao-harness workspace on 2026-09-23 (UTC): $1.1849
@@ -36,4 +38,5 @@ Harness-computed Anthropic spend in the ao-harness workspace on 2026-09-23 (UTC)
 
 ## Next
 - One-hour acceptance run on a day with no other ao-harness workspace use: see docs/ACCEPTANCE_M0.md.
-- Observed: Livia finishes step 1 in 1-2 wakes and then sleep_until next morning, so an hour-long run may have few calls.
+- Observed on the task-bounded prompts: Livia finished step 1 in 1-2 wakes, then called sleep_until for the next morning. Continuous prompts replace this.
+- Acceptance run estimate with continuous work at a 10-minute heartbeat: about $3.50-4 plus search. The $5 cap's worst-case reservation may stop her at about $4.10 before the hour ends. That still counts as a valid run and tests the hard stop live (Alex's decision: keep 10 min, keep the $5 cap).

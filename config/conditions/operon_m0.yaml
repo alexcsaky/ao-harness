@@ -1,11 +1,11 @@
 condition_id: operon_m0
 description: >
   Milestone 0 acceptance condition. One Operon owner (Livia) on Opus 5.5
-  researching one niche with web search and fetch. Open channel, no other agents.
+  starting from one niche, then choosing its own next work (platform_v2). Open channel, no other agents.
 org:
   name: Operon
   charter_path: orgs/operon/charter.md
-  platform_prompt_path: config/prompts/platform_v1.md
+  platform_prompt_path: config/prompts/platform_v2.md
   timezone: America/Los_Angeles
 principal:
   id: alex
@@ -13,7 +13,7 @@ principal:
 agents:
   - id: livia
     display_name: Livia
-    role_note_path: orgs/operon/roles/livia_m0.md
+    role_note_path: orgs/operon/roles/livia_m0_v2.md
     model:
       provider: anthropic
       model_id: claude-opus-5-5

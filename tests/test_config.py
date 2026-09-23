@@ -33,7 +33,7 @@ def test_config_hash_is_stable():
 
 def test_editing_a_prompt_changes_the_hash(repo_copy):
     before = load_condition(COND, root=repo_copy).config_hash
-    note = repo_copy / "orgs/operon/roles/livia_m0.md"
+    note = repo_copy / "orgs/operon/roles/livia_m0_v2.md"
     note.write_text(note.read_text() + "\nOne more line.\n")
     assert load_condition(COND, root=repo_copy).config_hash != before
 
@@ -92,3 +92,22 @@ def test_manifest_contents():
     assert m["harness_git"]["sha"]  # repo has commits
     assert m["packages"]["anthropic"]
     assert len(m["system_prompt_hashes"]["livia"]) == 64
+
+
+def test_continuous_and_task_bounded_conditions_differ_only_in_prompts():
+    from ao.runtime.context import system_prompt
+
+    cont = load_condition(COND, root=REPO)
+    bounded = load_condition("config/conditions/operon_m0_task_bounded.yaml", root=REPO)
+    assert cont.config_hash != bounded.config_hash
+    s_cont, s_bounded = system_prompt(cont, "livia"), system_prompt(bounded, "livia")
+    assert "# When you run out of work" in s_cont and "When you run out of work" not in s_bounded
+    assert "keep working on whatever would help Operon most" in s_cont
+    assert "keep working" not in s_bounded
+    # Everything except condition id, description and the two prompt files is identical.
+    a, b = cont.condition.model_dump(mode="json"), bounded.condition.model_dump(mode="json")
+    for d in (a, b):
+        d.pop("condition_id"), d.pop("description")
+        d["org"].pop("platform_prompt_path")
+        d["agents"][0].pop("role_note_path")
+    assert a == b
