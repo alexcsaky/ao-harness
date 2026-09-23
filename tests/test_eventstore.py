@@ -129,3 +129,37 @@ def test_payload_is_canonicalised(store):
         store.append("x", {"bad": float("nan")})
     with pytest.raises(ValueError):
         store.append("x", {}, source="agent")
+
+
+def test_line_separator_characters_do_not_break_the_jsonl_mirror(store):
+    # U+2028, U+2029 and NEL are line breaks for str.splitlines() but not for JSONL.
+    store.append("tool_call", {"content": "a" + chr(0x2028) + "b" + chr(0x2029) + "c" + chr(0x85) + "d"})
+    rep = verify(store.run_dir)
+    assert rep.ok, rep.summary()
+
+
+def test_lone_surrogate_is_repaired_not_a_crash(store):
+    e = store.append("tool_call", {"content": "broken emoji " + chr(0xD83D)})
+    assert "�" in e.payload["content"]
+    assert e.payload["_unicode_repaired"] == 1
+    assert verify(store.run_dir).ok
+
+
+def test_default_pii_tags(store):
+    assert store.append("message", {"text": "hi"}).pii_fields == ["/text"]
+    assert "/content" in store.append("tool_call", {"content": "x"}).pii_fields
+    assert store.append("wake_started", {}).pii_fields == []
+
+
+def test_mirror_catches_up_after_crash_between_sqlite_and_jsonl(tmp_path):
+    kw = dict(run_id="r", condition_id="c", timezone="America/Los_Angeles", clock=FakeClock(T0))
+    s = EventStore(tmp_path / "run", **kw)
+    s.append("a", {})
+    s.append("b", {})
+    s.close()
+    p = tmp_path / "run" / "events.jsonl"
+    p.write_bytes(p.read_bytes().split(b"\n")[0] + b"\n")  # simulate losing the last mirror line
+    assert not verify(tmp_path / "run").jsonl_ok
+    s = EventStore(tmp_path / "run", **kw)  # reopening repairs the mirror from SQLite
+    s.close()
+    assert verify(tmp_path / "run").ok

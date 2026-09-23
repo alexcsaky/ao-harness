@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ao.cost import cost_report
 from ao.store.eventstore import EventReader
@@ -59,8 +60,10 @@ def run_overview(r: EventReader) -> dict[str, Any]:
             "caps": manifest.payload["config"]["budget"] if manifest else None}
 
 
-def create_app(runs_dir: Path) -> FastAPI:
+def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAPI:
     app = FastAPI(title="AO harness (read-only)", docs_url=None, redoc_url=None, openapi_url=None)
+    # Reject other Host headers so a web page can't read run data via DNS rebinding.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts or ["127.0.0.1", "localhost"])
 
     @app.get("/", response_class=HTMLResponse)
     def runs(request: Request):

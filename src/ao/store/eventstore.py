@@ -35,6 +35,49 @@ HASHED_FIELDS = [
 ]
 
 
+# Payload paths holding personal or third-party data, tagged at capture so scrubbing
+# before publication is mechanical. Blobs referenced from tagged paths are covered too.
+DEFAULT_PII: dict[str, tuple[str, ...]] = {
+    "message": ("/text",),
+    "memory_op": ("/content",),
+    "tool_call": ("/args", "/content", "/detail", "/raw_blobs"),
+    "model_call": ("/text", "/thinking", "/request_sha", "/response_sha", "/wire_shas"),
+    "state_snapshot": (),
+}
+
+
+def _repair_unicode(obj: Any) -> tuple[Any, int]:
+    """Replace lone surrogates (not encodable as UTF-8) with U+FFFD. Returns (obj, count)."""
+    count = 0
+
+    def fix(v: Any) -> Any:
+        nonlocal count
+        if isinstance(v, str):
+            try:
+                v.encode("utf-8")
+                return v
+            except UnicodeEncodeError:
+                out = "".join("�" if 0xD800 <= ord(c) <= 0xDFFF else c for c in v)
+                count += sum(1 for c in v if 0xD800 <= ord(c) <= 0xDFFF)
+                return out
+        if isinstance(v, dict):
+            return {fix(k): fix(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fix(x) for x in v]
+        return v
+
+    return fix(obj), count
+
+
+def _jsonl_lines(path: Path) -> list[bytes]:
+    """Split on b'\\n' only: U+2028/U+2029/NEL inside JSON strings are not line breaks."""
+    if not path.exists():
+        return []
+    data = path.read_bytes()
+    lines = data.split(b"\n")
+    return lines[:-1] if lines and lines[-1] == b"" else lines
+
+
 @dataclass(frozen=True)
 class Event:
     seq: int
@@ -158,6 +201,20 @@ class EventStore(EventReader):
             r[0]: r[1] for r in self._conn.execute(
                 "SELECT agent_id, MAX(agent_seq) FROM events WHERE agent_id IS NOT NULL GROUP BY agent_id")
         }
+        self._catch_up_mirror()
+
+    def _catch_up_mirror(self) -> None:
+        """If the process died between the SQLite commit and the JSONL write, the mirror
+        is short by the tail. SQLite is authoritative (and hash-chained), so re-mirror it."""
+        path = self.run_dir / "events.jsonl"
+        n = len(_jsonl_lines(path))
+        if n > self._seq:
+            raise RuntimeError(f"events.jsonl has {n} lines but SQLite has {self._seq} events")
+        if n < self._seq:
+            for ev in self.events():
+                if ev.seq > n:
+                    self._jsonl.write(canonical_json(ev.to_dict()) + "\n")
+            self._jsonl.flush()
 
     def close(self) -> None:
         with self._lock:
@@ -197,6 +254,11 @@ class EventStore(EventReader):
     ) -> Event:
         if source not in SOURCES:
             raise ValueError(f"bad source {source!r}")
+        payload, repaired = _repair_unicode(payload)
+        if repaired:
+            payload["_unicode_repaired"] = repaired
+        if not pii_fields:
+            pii_fields = DEFAULT_PII.get(type, ())
         # Round-trip through canonical JSON so the stored payload is exactly what was hashed.
         payload = json.loads(canonical_json(payload))
         now = at or self.clock.now()
@@ -282,8 +344,7 @@ def verify(run_dir: str | Path) -> VerifyReport:
                 break
             prev = ev.hash
 
-        jsonl_path = run_dir / "events.jsonl"
-        lines = jsonl_path.read_text(encoding="utf-8").splitlines() if jsonl_path.exists() else []
+        lines = [b.decode("utf-8") for b in _jsonl_lines(run_dir / "events.jsonl")]
         if len(lines) != len(events):
             rep.jsonl_ok = False
             rep.problems.append(f"jsonl has {len(lines)} lines, SQLite has {len(events)} events")

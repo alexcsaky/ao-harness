@@ -25,6 +25,9 @@ class CostReport:
     window: tuple[str, str] | None = None
     cache_warnings: list[str] = field(default_factory=list)
     failed_calls: int = 0
+    possibly_billed: int = 0
+    held_usd: float = 0.0
+    pricing_incidents: list[dict] = field(default_factory=list)
 
     def text(self, console_usd: float | None = None) -> str:
         out = ["seq    wake   step  in      cw5m    cw1h    cread   out     usd       request_id"]
@@ -41,6 +44,11 @@ class CostReport:
         out.append(f"wakes:              {len(self.by_wake)}")
         if self.window:
             out.append(f"model call window:  {self.window[0]}  to  {self.window[1]}  (UTC)")
+        if self.possibly_billed:
+            out.append(f"possibly billed, unpriced: {self.possibly_billed} failed call(s) with no response "
+                       f"(${self.held_usd:.4f} held against caps); the console may show more than the total above")
+        out += [f"PRICING WARNING:    non-standard billing field {p['field']}={p['value']!r} on seq {p['seq']}"
+                for p in self.pricing_incidents]
         out += [f"cache warning:      {w}" for w in self.cache_warnings]
         if console_usd is not None:
             diff = abs(self.model_usd - console_usd) / console_usd * 100 if console_usd else float("inf")
@@ -70,7 +78,12 @@ def cost_report(run_dir: str | Path) -> CostReport:
             if p["kind"].startswith("tool:"):
                 k = p["kind"][5:]
                 rep.tool_usd[k] = rep.tool_usd.get(k, 0.0) + p["usd"]
-        rep.failed_calls = sum(1 for e in r.events(types=["error"]) if e.payload.get("kind") == "model_call_failed")
+        failed = [e for e in r.events(types=["error"]) if e.payload.get("kind") == "model_call_failed"]
+        rep.failed_calls = len(failed)
+        rep.possibly_billed = sum(1 for e in failed if e.payload.get("possibly_billed"))
+        rep.held_usd = sum(e.payload["held_usd"] for e in r.events(types=["budget_hold"]))
+        rep.pricing_incidents = [e.payload for e in r.events(types=["incident"])
+                                 if e.payload.get("kind") == "nonstandard_pricing"]
         if calls:
             rep.window = (calls[0].wall_ts, calls[-1].wall_ts)
     finally:

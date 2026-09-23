@@ -181,12 +181,18 @@ class AgentRuntime:
             try:
                 result = await self.model.call(request)
             except ModelCallError as e:
-                self.budget.release(res, f"model error: {e}")
+                # An HTTP error status means the provider rejected the call (not billed). A connection
+                # error or timeout may have been processed and billed, so its reservation stays held.
+                possibly_billed = e.status is None and bool(e.attempts)
+                if possibly_billed:
+                    self.budget.hold(res, f"model call failed without a response: {e}")
+                else:
+                    self.budget.release(res, f"model error: {e}")
                 wire = [self.rec.put_blob(a.request_bytes, "application/json") for a in e.attempts]
-                self._log("error", {"kind": "model_call_failed", "message": str(e), "status": e.status,
-                                    "retryable": e.retryable, "request_sha": req_sha, "attempt_wire_shas": wire,
-                                    "attempt_statuses": [a.status for a in e.attempts],
-                                    "note": "a timed-out attempt may still be billed by the provider"},
+                self._log("error", {"kind": "model_call_failed", "step": len(steps) + 1, "message": str(e),
+                                    "status": e.status, "retryable": e.retryable, "request_sha": req_sha,
+                                    "attempt_wire_shas": wire, "attempt_statuses": [a.status for a in e.attempts],
+                                    "possibly_billed": possibly_billed},
                           info.wake_id, parent_ids=[parent])
                 return "model_error", steps, total
             cost = cost_of_anthropic_usage(self.rates, result.usage)
@@ -211,6 +217,10 @@ class AgentRuntime:
                 "tool_uses": [{"id": b["id"], "name": b["name"]} for b in content if b.get("type") == "tool_use"],
             }, info.wake_id, parent_ids=[parent])
             parent = call_ev.event_id
+            for nb in cost.get("nonstandard_billing", []):
+                self._log("incident", {"kind": "nonstandard_pricing", "seq": call_ev.seq, **nb,
+                                       "note": "priced" if nb["priced"] else "NOT priced: computed cost may be wrong"},
+                          info.wake_id, parent_ids=[call_ev.event_id])
             self.budget.settle(res, cost["usd"], detail={"tokens": cost["tokens"]}, ref_event_id=call_ev.event_id)
             if self.budget_stopped:
                 return "budget_cap", steps, total

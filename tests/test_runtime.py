@@ -160,3 +160,66 @@ async def test_invalid_tool_args_and_ssrf_refused(tmp_path):
     assert "Unknown tool" in tcs[2]["content"]
     assert not calls  # nothing left the machine
     r.close()
+
+
+async def _run_with_failing_model(tmp_path, status):
+    from ao.canonical import canonical_bytes
+    from ao.models.base import ModelCallError, WireAttempt
+    from ao.models.fake import FakeModelClient
+
+    class Failing(FakeModelClient):
+        async def call(self, request):
+            if len(self.requests) == 1:  # second call of the wake fails
+                self.requests.append(request)
+                raise ModelCallError("boom", [WireAttempt(canonical_bytes(request), status=status)],
+                                     status=status, retryable=status is None)
+            return await super().call(request)
+
+    import httpx2
+    from datetime import timedelta
+    from ao.clock import FakeClock
+    from ao.config import load_condition
+    from ao.runtime.run import run
+    from tests.fakes import REPO, WED_10_PT, web_handler
+
+    model = Failing([tool_response("memory_view", {}, "v0")])
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler([])))
+    res = await run(load_condition("config/conditions/operon_m0.yaml", root=REPO), runs_root=tmp_path,
+                    duration=timedelta(minutes=5), clock=FakeClock(WED_10_PT), models={"livia": model},
+                    keys={"ANTHROPIC_API_KEY": "k"}, http=http, run_id="failrun")
+    await http.aclose()
+    return res
+
+
+async def test_timeout_is_held_against_cap_and_reconstructed(tmp_path):
+    from ao.cost import cost_report
+
+    res = await _run_with_failing_model(tmp_path, status=None)
+    r = EventReader(res.run_dir)
+    holds = r.events(types=["budget_hold"])
+    assert len(holds) == 1 and holds[0].payload["held_usd"] > 0
+    assert r.events(types=["error"])[0].payload["possibly_billed"] is True
+    r.close()
+    rep = reconstruct(res.run_dir, write_transcript=False)
+    assert rep.ok and len(rep.calls) == 2 and "failed call" in rep.calls[-1].note
+    text = cost_report(res.run_dir).text()
+    assert "possibly billed, unpriced: 1" in text
+
+
+async def test_http_error_releases_reservation(tmp_path):
+    res = await _run_with_failing_model(tmp_path, status=400)
+    r = EventReader(res.run_dir)
+    assert not r.events(types=["budget_hold"]) and len(r.events(types=["budget_release"])) == 1
+    assert r.events(types=["error"])[0].payload["possibly_billed"] is False
+    r.close()
+
+
+async def test_nonstandard_billing_is_flagged(tmp_path):
+    usage = {"input_tokens": 1000, "output_tokens": 100, "inference_geo": "us", "service_tier": "priority"}
+    result, _, _ = await scripted_run(tmp_path, lambda req, n: text_response("hi", usage=usage), minutes=5)
+    r = EventReader(result.run_dir)
+    inc = [e.payload for e in r.events(types=["incident"]) if e.payload["kind"] == "nonstandard_pricing"]
+    assert {(i["field"], i["priced"]) for i in inc} == {("inference_geo", True), ("service_tier", False)}
+    call = r.events(types=["model_call"])[0].payload
+    assert call["cost"]["usd"] == round((1000 * 4 + 100 * 20) / 1e6 * 1.1, 8)
+    r.close()

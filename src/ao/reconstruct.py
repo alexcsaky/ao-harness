@@ -175,6 +175,17 @@ def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Even
                         f"(event {tc.event_id}):", "", "```text", body, "```"]
         steps.append(Step(content, results))
 
+    # A failed model call ends the wake; its request is still checked against the log.
+    for fe in (e for e in wake_events if e.type == "error" and e.payload.get("kind") == "model_call_failed"):
+        fp = fe.payload
+        req = build_request(lc, agent, schemas, frozen, info, steps)
+        logged_ok = sha256_hex(canonical_bytes(req)) == fp["request_sha"]
+        wire_ok = all(sha256_hex(canonical_json(json.loads(reader.get_blob(s)))) == fp["request_sha"]
+                      for s in fp["attempt_wire_shas"])
+        rep.calls.append(CallCheck(fe.seq, fe.event_id, agent, started.wake_id, fp.get("step", len(steps) + 1),
+                                   logged_ok, wire_ok, "failed call" + ("; possibly billed" if fp.get("possibly_billed") else "")))
+        out += ["", f"### Model call {fp.get('step')} FAILED (seq {fe.seq}): {fp['message']}"]
+
 
 def _first_difference(a: Any, b: Any, path: str = "") -> str:
     if type(a) is not type(b):

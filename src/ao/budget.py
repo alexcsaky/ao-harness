@@ -22,6 +22,8 @@ from ulid import ULID
 from ao.clock import Clock
 
 PER_M = 1_000_000
+# Values of usage.inference_geo / service_tier / speed that mean standard pricing.
+STANDARD_BILLING_VALUES = {None, "", "global", "not_available", "standard"}
 
 # Worst-case input tokens per character of serialized request. Real ratio for
 # English JSON is ~0.25-0.33 tokens/char; 1/3 is deliberately pessimistic.
@@ -76,6 +78,16 @@ def cost_of_anthropic_usage(rates: dict[str, float], usage: dict[str, Any]) -> d
         "cache_read": read * rates["cache_read"] / PER_M,
         "output": out * rates["output"] / PER_M,
     }
+    # Billing modifiers. US-only inference is 1.1x on every category (pricing page, 2026-09-23).
+    multiplier, nonstandard = 1.0, []
+    for fld in ("inference_geo", "service_tier", "speed"):
+        val = usage.get(fld)
+        if val in STANDARD_BILLING_VALUES:
+            continue
+        if fld == "inference_geo" and val == "us":
+            multiplier *= 1.1
+        nonstandard.append({"field": fld, "value": val, "priced": fld == "inference_geo" and val == "us"})
+    parts = {k: v * multiplier for k, v in parts.items()}
     result = {
         "usd": round(sum(parts.values()), 8),
         "parts": {k: round(v, 8) for k, v in parts.items()},
@@ -83,6 +95,8 @@ def cost_of_anthropic_usage(rates: dict[str, float], usage: dict[str, Any]) -> d
     }
     if assumed:
         result["assumption"] = assumed
+    if nonstandard:
+        result["nonstandard_billing"] = nonstandard
     return result
 
 
@@ -116,6 +130,8 @@ class BudgetGuard:
             warn_fraction, price_table, tz, clock, log)
         self.spent = _Totals()
         self._reserved: dict[str, Reservation] = {}
+        self._held: list[Reservation] = []
+        self.held_usd = 0.0
         self._warned: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
@@ -123,9 +139,10 @@ class BudgetGuard:
         return (when or self.clock.now()).astimezone(ZoneInfo(self.tz)).date().isoformat()
 
     def _outstanding(self, agent_id: str | None, day: str) -> tuple[float, float, float]:
-        run = sum(r.usd for r in self._reserved.values())
-        d = sum(r.usd for r in self._reserved.values() if r.day == day)
-        a = sum(r.usd for r in self._reserved.values() if r.day == day and r.agent_id == agent_id)
+        pending = [*self._reserved.values(), *self._held]
+        run = sum(r.usd for r in pending)
+        d = sum(r.usd for r in pending if r.day == day)
+        a = sum(r.usd for r in pending if r.day == day and r.agent_id == agent_id)
         return run, d, a
 
     def _checks(self, agent_id: str | None, day: str, usd: float) -> list[tuple[str, float, float]]:
@@ -170,6 +187,17 @@ class BudgetGuard:
         for scope, spent, cap in warnings:
             self.log("budget_warning", {"scope": scope, "spent_usd": round(spent, 6), "cap_usd": cap,
                                         "fraction": round(spent / cap, 4)}, agent_id=res.agent_id)
+
+    def hold(self, res: Reservation, reason: str) -> None:
+        """Keep a reservation counted against caps for a call that may have been billed
+        but returned no usage (e.g. a timeout). Not added to computed spend."""
+        with self._lock:
+            self._reserved.pop(res.id, None)
+            self.held_usd += res.usd
+            self._held.append(res)
+        self.log("budget_hold", {"reservation_id": res.id, "kind": res.kind, "held_usd": res.usd, "reason": reason,
+                                 "note": "possibly billed by the provider; counted against caps, not in computed spend"},
+                 agent_id=res.agent_id, wake_id=res.wake_id)
 
     def release(self, res: Reservation, reason: str) -> None:
         """Drop a reservation for a call that never happened (e.g. network error before sending)."""

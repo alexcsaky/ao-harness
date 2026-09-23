@@ -17,14 +17,22 @@ _STRIP = re.compile("[\x00-\x08\x0b-\x1f\x7f‪-‮⁦-⁩​-‍﻿]")
 _MARKER = re.compile(r"<{3,}|>{3,}")
 
 
+_LINE_SEPS = re.compile("[  \x85]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def sanitise(text: str) -> tuple[str, dict[str, int]]:
+    # Lone surrogates (from bad \\u escapes in provider JSON) cannot be encoded as UTF-8.
+    replaced = len(_SURROGATE.findall(text))
+    text = _SURROGATE.sub("�", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _LINE_SEPS.sub("\n", text)
     stripped = len(_STRIP.findall(text))
     text = _STRIP.sub("", text)
     markers = len(_MARKER.findall(text))
     # Break runs of 3+ angle brackets so nothing inside can look like a fence marker.
     text = _MARKER.sub(lambda m: " ".join(m.group(0)), text)
-    return text, {"stripped_chars": stripped, "neutralised_markers": markers}
+    return text, {"stripped_chars": stripped, "neutralised_markers": markers, "replaced_invalid": replaced}
 
 
 def _attr(v: str) -> str:

@@ -16,7 +16,7 @@ def script(req, n):
 async def test_ui_pages(tmp_path):
     result, _, _ = await scripted_run(tmp_path, script, minutes=5)
     reconstruct(result.run_dir)
-    c = TestClient(create_app(tmp_path))
+    c = TestClient(create_app(tmp_path, allowed_hosts=["testserver"]))
     home = c.get("/")
     assert home.status_code == 200 and "testrun" in home.text and "stopped" in home.text
     run = c.get("/runs/testrun")
@@ -37,3 +37,10 @@ def test_ui_has_no_write_routes(tmp_path):
     app = create_app(tmp_path)
     methods = {m for r in app.routes for m in getattr(r, "methods", set())}
     assert methods <= {"GET", "HEAD"}
+
+
+def test_ui_rejects_foreign_host_header(tmp_path):
+    c = TestClient(create_app(tmp_path), base_url="http://evil.example")
+    assert c.get("/").status_code == 400
+    ok = TestClient(create_app(tmp_path), base_url="http://127.0.0.1:8765")
+    assert ok.get("/").status_code == 200
