@@ -20,6 +20,10 @@ class Clock(Protocol):
 
     async def sleep(self, seconds: float) -> None: ...
 
+    async def wait_event(self, event: asyncio.Event, timeout: float) -> bool:
+        """Wait for event or timeout. Returns True if the event was set."""
+        ...
+
 
 class RealClock:
     def now(self) -> datetime:
@@ -27,6 +31,13 @@ class RealClock:
 
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(max(0.0, seconds))
+
+    async def wait_event(self, event: asyncio.Event, timeout: float) -> bool:
+        try:
+            await asyncio.wait_for(event.wait(), timeout=max(0.0, timeout))
+            return True
+        except asyncio.TimeoutError:
+            return event.is_set()
 
 
 class FakeClock:
@@ -49,6 +60,14 @@ class FakeClock:
     async def sleep(self, seconds: float) -> None:
         self.advance(max(0.0, seconds))
         await asyncio.sleep(0)
+
+    async def wait_event(self, event: asyncio.Event, timeout: float) -> bool:
+        await asyncio.sleep(0)  # let other tasks run and possibly set the event
+        if event.is_set():
+            return True
+        self.advance(max(0.0, timeout))
+        await asyncio.sleep(0)
+        return event.is_set()
 
 
 def to_business(ts: datetime, tz: str) -> datetime:
