@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 from ao.canonical import canonical_json
 from ao.config import LoadedCondition
 from ao.state import HarnessState
+from ao.runtime.providers import NeutralRequest, Step, adapter_for
 from ao.tools.memory import render_memory
 
 
@@ -36,14 +37,6 @@ class WakeInfo:
     wake_time: datetime  # the business time shown to the agent; logged in wake_started
     state_seq: int  # the event seq the state snapshot was taken at
     previous_wake_seq: int  # seq of this agent's previous wake_started (0 if none), for "new since"
-
-
-@dataclass(frozen=True)
-class Step:
-    """One completed model turn: its content, then the tool results sent back."""
-
-    assistant_content: list[dict[str, Any]]
-    tool_results: list[dict[str, Any]]  # tool_result blocks, in tool_use order
 
 
 def system_prompt(lc: LoadedCondition, agent_id: str) -> str:
@@ -110,31 +103,14 @@ def _mentions_of(state: HarnessState, event_id: str) -> list[str]:
 
 def build_request(lc: LoadedCondition, agent_id: str, tool_schemas: list[dict[str, Any]], state: HarnessState,
                   wake: WakeInfo, steps: list[Step]) -> dict[str, Any]:
-    spec = lc.condition.agent(agent_id).model
-    if spec.provider != "anthropic":
-        raise NotImplementedError(f"no request renderer for provider {spec.provider!r} in milestone 0")
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": [{"type": "text", "text": wake_message(lc, agent_id, state, wake)}]}]
-    for step in steps:
-        messages.append({"role": "assistant", "content": step.assistant_content})
-        if step.tool_results:
-            messages.append({"role": "user", "content": step.tool_results})
-    req: dict[str, Any] = {
-        "model": spec.model_id,
-        "max_tokens": spec.max_tokens,
-        "system": [{"type": "text", "text": system_prompt(lc, agent_id),
-                    "cache_control": {"type": "ephemeral", "ttl": lc.condition.runtime.system_cache_ttl}}],
-        "tools": tool_schemas,
-        "messages": messages,
-        # Automatic breakpoint on the last block (5-minute TTL) caches the growing wake conversation.
-        "cache_control": {"type": "ephemeral"},
-    }
-    if spec.thinking_display is not None:
-        req["thinking"] = {"type": "adaptive", "display": spec.thinking_display}
-    if spec.effort is not None:
-        req["output_config"] = {"effort": spec.effort}
-    return req
+    return adapter_for(lc.condition.agent(agent_id).model.provider).render(
+        neutral_request(lc, agent_id, tool_schemas, state, wake, steps))
 
 
-def tool_result_block(tool_use_id: str, content: str, is_error: bool) -> dict[str, Any]:
-    return {"type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error}
+def neutral_request(lc: LoadedCondition, agent_id: str, tool_schemas: list[dict[str, Any]], state: HarnessState,
+                    wake: WakeInfo, steps: list[Step]) -> NeutralRequest:
+    """What the agent sees, before any provider formatting. Identical text for every model."""
+    return NeutralRequest(system_text=system_prompt(lc, agent_id), tools=tool_schemas,
+                          wake_text=wake_message(lc, agent_id, state, wake), steps=list(steps),
+                          spec=lc.condition.agent(agent_id).model,
+                          system_cache_ttl=lc.condition.runtime.system_cache_ttl)

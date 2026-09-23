@@ -20,12 +20,13 @@ from typing import Any, Callable
 import httpx2
 from ulid import ULID
 
-from ao.budget import BudgetExceeded, BudgetGuard, cost_of_anthropic_usage, model_rates, worst_case_model_cost
+from ao.budget import BudgetExceeded, BudgetGuard, model_rates, worst_case_model_cost
 from ao.canonical import canonical_bytes, canonical_json, sha256_hex
 from ao.clock import Clock, iso
 from ao.config import LoadedCondition
 from ao.models.base import ModelCallError, ModelClient
-from ao.runtime.context import Step, WakeInfo, build_request, tool_result_block
+from ao.runtime.context import WakeInfo, build_request
+from ao.runtime.providers import Step, adapter_for
 from ao.state import HarnessState
 from ao.store.eventstore import Event, EventStore
 from ao.tools.registry import Registry
@@ -106,6 +107,7 @@ class AgentRuntime:
         self.spec = lc.condition.agent(agent_id)
         self.schemas = registry.schemas()
         self.rates = model_rates(lc.price_table, self.spec.model.provider, self.spec.model.model_id)
+        self.adapter = adapter_for(self.spec.model.provider)
         self.incarnation = incarnation  # from the agent registry (ao.identity)
         # Items with seq <= this are "not new" at the first wake (an imported state counts as seen).
         self.last_wake_seq = last_wake_seq
@@ -202,26 +204,23 @@ class AgentRuntime:
                                     "possibly_billed": possibly_billed},
                           info.wake_id, parent_ids=[parent])
                 return "model_error", steps, total
-            cost = cost_of_anthropic_usage(self.rates, result.usage)
+            cost = self.adapter.cost(self.rates, result.usage)
             total += cost["usd"]
             wire_shas = [self.rec.put_blob(a.request_bytes, "application/json") for a in result.attempts]
             wire_canonical_sha = sha256_hex(canonical_json(_loads(result.final_request_bytes)))
             resp_sha = self.rec.put_blob(result.response_bytes, "application/json")
-            content = result.response.get("content") or []
-            thinking = [{"text": b.get("thinking", ""), "visibility": "summary" if b.get("thinking") else "none"}
-                        for b in content if b.get("type") == "thinking"]
+            parsed = self.adapter.parse(result.response)
             call_ev = self._log("model_call", {
                 "step": len(steps) + 1, "provider": self.spec.model.provider, "model": self.spec.model.model_id,
                 "response_model": result.model, "request_id": result.request_id,
                 "request_sha": req_sha, "request_chars": len(req_bytes),
                 "wire_shas": wire_shas, "wire_canonical_sha": wire_canonical_sha,
                 "attempt_statuses": [a.status for a in result.attempts],
-                "response_sha": resp_sha, "stop_reason": result.stop_reason,
-                "stop_details": result.response.get("stop_details"),
+                "response_sha": resp_sha, "stop_reason": result.stop_reason, "stop": parsed.stop,
+                "stop_details": parsed.stop_details,
                 "usage": result.usage, "cost": cost, "price_table_version": self.lc.price_table.get("version"),
-                "latency_ms": result.latency_ms, "thinking": thinking,
-                "text": "".join(b.get("text", "") for b in content if b.get("type") == "text"),
-                "tool_uses": [{"id": b["id"], "name": b["name"]} for b in content if b.get("type") == "tool_use"],
+                "latency_ms": result.latency_ms, "thinking": parsed.thinking, "text": parsed.text,
+                "tool_uses": [{"id": c.id, "name": c.name} for c in parsed.tool_calls],
             }, info.wake_id, parent_ids=[parent])
             parent = call_ev.event_id
             for nb in cost.get("nonstandard_billing", []):
@@ -232,34 +231,36 @@ class AgentRuntime:
             if self.budget_stopped:
                 return "budget_cap", steps, total
 
-            if result.stop_reason == "refusal":
-                self._log("incident", {"kind": "refusal", "stop_details": result.response.get("stop_details"),
+            if parsed.stop == "refusal":
+                self._log("incident", {"kind": "refusal", "stop_details": parsed.stop_details,
                                        "model_call_event_id": call_ev.event_id}, info.wake_id)
                 return "refusal", steps, total
-            tool_uses = [b for b in content if b.get("type") == "tool_use"]
-            if result.stop_reason == "max_tokens":
+            if parsed.stop == "max_tokens":
                 self._log("incident", {"kind": "max_tokens", "model_call_event_id": call_ev.event_id}, info.wake_id)
                 return "max_tokens", steps, total
-            if result.stop_reason != "tool_use" or not tool_uses:
-                steps.append(Step(content, []))
+            if parsed.stop != "tool_use":
+                if parsed.stop == "other":
+                    self._log("incident", {"kind": "unexpected_stop", "raw": parsed.raw_stop_reason,
+                                           "model_call_event_id": call_ev.event_id}, info.wake_id)
+                steps.append(Step(parsed.assistant_content, []))
                 return "end_turn", steps, total
 
             results_blocks, ends = [], False
-            for tu in tool_uses:
+            for tu in parsed.tool_calls:
                 before = self.state.agent_hash(self.agent_id)
-                out = await self.registry.run(tu["name"], tu.get("input") or {}, ctx)
+                out = await self.registry.run(tu.name, tu.args, ctx)
                 after = self.state.agent_hash(self.agent_id)
                 tc = self._log("tool_call", {
-                    "tool_use_id": tu["id"], "name": tu["name"], "args": tu.get("input") or {},
+                    "tool_use_id": tu.id, "name": tu.name, "args": tu.args,
                     "content": out.content, "is_error": out.is_error, "side_effect": out.side_effect,
                     "provider": out.provider, "external_ids": out.external_ids, "raw_blobs": out.raw_blobs,
                     "cost_usd": out.cost_usd, "detail": out.detail, "digest": out.digest,
                     "state_hash_before": before, "state_hash_after": after, "ends_wake": out.ends_wake,
                 }, info.wake_id, parent_ids=[call_ev.event_id])
                 parent = tc.event_id
-                results_blocks.append(tool_result_block(tu["id"], out.content, out.is_error))
+                results_blocks.append(self.adapter.tool_result(tu.id, out.content, out.is_error))
                 ends = ends or out.ends_wake
-            steps.append(Step(content, results_blocks))
+            steps.append(Step(parsed.assistant_content, results_blocks))
             if ends:
                 return "sleep_until", steps, total
             if self.budget_stopped:

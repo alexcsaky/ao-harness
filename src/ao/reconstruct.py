@@ -20,7 +20,8 @@ from typing import Any
 
 from ao.canonical import canonical_bytes, canonical_json, hash_obj, sha256_hex
 from ao.config import Condition, build_loaded
-from ao.runtime.context import Step, WakeInfo, build_request, tool_result_block
+from ao.runtime.context import WakeInfo, build_request, neutral_request
+from ao.runtime.providers import Step, adapter_for
 from ao.state import HarnessState
 from ao.store.eventstore import Event, EventReader
 from ao.tools import registry_for
@@ -133,6 +134,7 @@ def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Even
                     state_seq=p["state_seq"], previous_wake_seq=p["previous_wake_seq"])
     frozen = HarnessState.from_events(events[: p["state_seq"]])  # seq starts at 1
     agent = started.agent_id
+    adapter = adapter_for(lc.condition.agent(agent).model.provider)
     out += ["", f"## Wake {started.wake_id} — {agent}, {started.business_ts}, reason: {p['reason']}"]
     steps: list[Step] = []
     tool_calls = [e for e in wake_events if e.type == "tool_call"]
@@ -149,31 +151,27 @@ def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Even
         rep.calls.append(CallCheck(mc.seq, mc.event_id, agent, started.wake_id, mp["step"], logged_ok, wire_ok, note))
         if len(steps) == 0:
             out += ["", "### Wake message (what the agent was shown)", "", "```text",
-                    req["messages"][0]["content"][0]["text"], "```"]
-        response = reader.get_blob_json(mp["response_sha"])
-        content = response.get("content") or []
+                    neutral_request(lc, agent, schemas, frozen, info, steps).wake_text, "```"]
+        parsed = adapter.parse(reader.get_blob_json(mp["response_sha"]))
         out += ["", f"### Model call {mp['step']} (seq {mc.seq}, {mp['usage'].get('output_tokens')} output tokens, "
                     f"${mp['cost']['usd']:.4f}, stop: {mp['stop_reason']})"]
-        for b in content:
-            if b.get("type") == "thinking" and b.get("thinking"):
-                out += ["", "_Thinking (summary):_", "", "> " + b["thinking"].replace("\n", "\n> ")]
-            elif b.get("type") == "text" and b.get("text"):
-                out += ["", b["text"]]
-            elif b.get("type") == "tool_use":
-                out += ["", f"**Tool call** `{b['name']}` `{canonical_json(b.get('input', {}))}`"]
-        uses = [b for b in content if b.get("type") == "tool_use"]
+        for t in parsed.thinking:
+            if t["text"]:
+                out += ["", f"_Thinking ({t['visibility']}):_", "", "> " + t["text"].replace("\n", "\n> ")]
+        if parsed.text:
+            out += ["", parsed.text]
         results = []
-        for u in uses:
-            tc = next((t for t in tool_calls if t.payload["tool_use_id"] == u["id"]), None)
+        for u in parsed.tool_calls:
+            out += ["", f"**Tool call** `{u.name}` `{canonical_json(u.args)}`"]
+            tc = next((t for t in tool_calls if t.payload["tool_use_id"] == u.id), None)
             if tc is None:
-                if mp["stop_reason"] == "tool_use":
-                    rep.problems.append(f"no tool_call recorded for tool_use {u['id']} (seq {mc.seq})")
+                if parsed.stop == "tool_use":
+                    rep.problems.append(f"no tool_call recorded for tool call {u.id} (seq {mc.seq})")
                 continue
-            results.append(tool_result_block(u["id"], tc.payload["content"], tc.payload["is_error"]))
-            body = tc.payload["content"]
-            out += ["", f"**Tool result** `{u['name']}`{' (error)' if tc.payload['is_error'] else ''} "
-                        f"(event {tc.event_id}):", "", "```text", body, "```"]
-        steps.append(Step(content, results))
+            results.append(adapter.tool_result(u.id, tc.payload["content"], tc.payload["is_error"]))
+            out += ["", f"**Tool result** `{u.name}`{' (error)' if tc.payload['is_error'] else ''} "
+                        f"(event {tc.event_id}):", "", "```text", tc.payload["content"], "```"]
+        steps.append(Step(parsed.assistant_content, results if parsed.stop == "tool_use" else []))
 
     # A failed model call ends the wake; its request is still checked against the log.
     for fe in (e for e in wake_events if e.type == "error" and e.payload.get("kind") == "model_call_failed"):
