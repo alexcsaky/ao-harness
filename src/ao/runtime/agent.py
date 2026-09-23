@@ -78,13 +78,19 @@ class WakeContext:
 class Recorder:
     """Appends to the store and keeps derived state in step. Bound-method friendly."""
 
-    def __init__(self, store: EventStore, state: HarnessState):
+    def __init__(self, store: EventStore, state: HarnessState, incarnations: dict[str, int] | None = None):
         self.store, self.state = store, state
+        # Every event attributed to an agent carries its incarnation, whoever writes it
+        # (runtime, scheduler, budget guard, tools).
+        self.incarnations = incarnations or {}
 
     def put_blob(self, data: bytes, media_type: str) -> str:
         return self.store.put_blob(data, media_type)
 
     def __call__(self, type: str, payload: dict[str, Any], **kw: Any) -> Event:
+        agent = kw.get("agent_id")
+        if agent is not None and kw.get("incarnation") is None and agent in self.incarnations:
+            kw["incarnation"] = self.incarnations[agent]
         ev = self.store.append(type, payload, **kw)
         self.state.apply(ev)
         return ev
@@ -93,15 +99,16 @@ class Recorder:
 class AgentRuntime:
     def __init__(self, *, lc: LoadedCondition, agent_id: str, registry: Registry, model: ModelClient,
                  recorder: Recorder, budget: BudgetGuard, clock: Clock, http: httpx2.AsyncClient,
-                 keys: dict[str, str], hooks: "RuntimeHooks"):
+                 keys: dict[str, str], hooks: "RuntimeHooks", incarnation: int = 1, last_wake_seq: int = 0):
         self.lc, self.agent_id, self.registry, self.model = lc, agent_id, registry, model
         self.rec, self.budget, self.clock, self.http, self.keys, self.hooks = (
             recorder, budget, clock, http, keys, hooks)
         self.spec = lc.condition.agent(agent_id)
         self.schemas = registry.schemas()
         self.rates = model_rates(lc.price_table, self.spec.model.provider, self.spec.model.model_id)
-        self.incarnation = 1
-        self.last_wake_seq = 0
+        self.incarnation = incarnation  # from the agent registry (ao.identity)
+        # Items with seq <= this are "not new" at the first wake (an imported state counts as seen).
+        self.last_wake_seq = last_wake_seq
         self.budget_stopped = False
 
     @property

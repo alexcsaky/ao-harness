@@ -61,11 +61,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"keys set:    {', '.join(sorted(keys)) or 'none'}")
     sys.stdout.flush()
 
+    from ao.runtime.run import Lineage
+
+    lineage = None
+    if args.continue_from or args.resume:
+        lineage = Lineage(Path(args.continue_from or args.resume), "continue" if args.continue_from else "resume",
+                          tuple(args.reset_memory))
+        print(f"lineage:     {lineage.mode} from {lineage.source_dir}"
+              + (f", resetting memory of {', '.join(lineage.reset_memory)}" if lineage.reset_memory else ""))
+    elif args.reset_memory:
+        print("Refusing: --reset-memory only applies with --continue-from or --resume.")
+        return 2
+
     async def go():
         clients = {a.id: AnthropicClient(api_key=keys["ANTHROPIC_API_KEY"]) for a in cond.agents}
         try:
             return await run(lc, runs_root=Path(args.runs_dir), duration=args.duration, clock=RealClock(),
-                             models=clients, keys=keys, ignore_hours=args.ignore_hours)
+                             models=clients, keys=keys, ignore_hours=args.ignore_hours, lineage=lineage,
+                             registry_path=Path(args.registry) if args.registry else None)
         finally:
             for c in clients.values():
                 await c.close()
@@ -81,9 +94,42 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_verify(args: argparse.Namespace) -> int:
     from ao.store.eventstore import verify
 
+    if args.lineage:
+        from ao.lineage import lineage_summary, verify_lineage
+
+        text = lineage_summary(verify_lineage(Path(args.run_dir)))
+        print(text)
+        return 0 if text.endswith("PASS") else 1
     rep = verify(Path(args.run_dir))
     print(rep.summary())
     return 0 if rep.ok else 1
+
+
+def cmd_agent(args: argparse.Namespace) -> int:
+    from ao.identity import AgentRegistry
+
+    reg = AgentRegistry(Path(args.registry or Path(args.runs_dir) / "agents.db"))
+    try:
+        info = reg.describe(args.org, args.handle)
+    finally:
+        reg.close()
+    if info is None:
+        print(f"No agent {args.handle!r} in the registry. (Try: ao registry-rebuild)")
+        return 1
+    print(f"{info['handle']} ({info['org']})  permanent id {info['agent_uid']}  created {info['created_at']}")
+    for inc in info["incarnations"]:
+        runs = [r["run_id"] for r in info["runs"] if r["incarnation"] == inc["number"]]
+        print(f"  incarnation {inc['number']}: {inc['provider']}/{inc['model_id']}  reason {inc['reason']}  "
+              f"from {inc['started_at']}  runs: {', '.join(runs)}")
+    return 0
+
+
+def cmd_registry_rebuild(args: argparse.Namespace) -> int:
+    from ao.identity import rebuild_registry
+
+    n = rebuild_registry(Path(args.runs_dir), Path(args.registry or Path(args.runs_dir) / "agents.db"))
+    print(f"Rebuilt the agent registry from {n} run manifest(s).")
+    return 0
 
 
 def cmd_reconstruct(args: argparse.Namespace) -> int:
@@ -134,11 +180,30 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--runs-dir", default="runs")
     r.add_argument("--env-file", default=".env")
     r.add_argument("--approved-over-5", action="store_true", help="Alex approved a run cap above $5")
+    lin = r.add_mutually_exclusive_group()
+    lin.add_argument("--continue-from", metavar="RUN_DIR", help="start from where a finished run left off")
+    lin.add_argument("--resume", metavar="RUN_DIR", help="continue a run that was interrupted")
+    r.add_argument("--reset-memory", action="append", default=[], metavar="AGENT",
+                   help="with --continue-from/--resume: start this agent's memory fresh (new incarnation)")
+    r.add_argument("--registry", default=None, help="agent registry path (default: <runs-dir>/agents.db)")
     r.set_defaults(func=cmd_run)
 
     v = sub.add_parser("verify", help="check hash chain, JSONL mirror and blobs of a run")
     v.add_argument("run_dir")
+    v.add_argument("--lineage", action="store_true", help="also verify every earlier run this one continues")
     v.set_defaults(func=cmd_verify)
+
+    ag = sub.add_parser("agent", help="an agent's permanent identity, incarnations and runs")
+    ag.add_argument("handle")
+    ag.add_argument("--org", default=None)
+    ag.add_argument("--runs-dir", default="runs")
+    ag.add_argument("--registry", default=None)
+    ag.set_defaults(func=cmd_agent)
+
+    rr = sub.add_parser("registry-rebuild", help="regenerate the agent registry from run manifests")
+    rr.add_argument("--runs-dir", default="runs")
+    rr.add_argument("--registry", default=None)
+    rr.set_defaults(func=cmd_registry_rebuild)
 
     rc = sub.add_parser("reconstruct", help="re-derive every model request from the log and compare")
     rc.add_argument("run_dir")

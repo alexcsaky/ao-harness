@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +23,10 @@ from ao.manifest import build_manifest
 from ao.models.base import ModelClient
 from ao.runtime.agent import AgentRuntime, Recorder, RuntimeHooks
 from ao.runtime.context import system_prompt
-from ao.scheduler import AgentScheduler
+from ao.identity import AgentRegistry, AgentSpecLite
+from ao.scheduler import AgentScheduler, AgentScheduleState
 from ao.state import HarnessState
-from ao.store.eventstore import EventStore
+from ao.store.eventstore import EventReader, EventStore
 from ao.tools import registry_for
 
 KEY_NAMES = ["ANTHROPIC_API_KEY", "EXA_API_KEY", "JINA_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]
@@ -75,18 +76,73 @@ def new_run_id(clock: Clock) -> str:
     return clock.now().strftime("%Y%m%d-%H%M%S-") + str(ULID.from_datetime(clock.now()))[-6:].lower()
 
 
+@dataclass(frozen=True)
+class Lineage:
+    """Start this run from where another run left off."""
+
+    source_dir: Path
+    mode: str  # 'continue' | 'resume'
+    reset_memory: tuple[str, ...] = ()
+
+
+def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clock: Clock) -> dict[str, Any]:
+    """Read the source run, export its final state, and append a forward link to it."""
+    src = lineage.source_dir
+    reader = EventReader(src)
+    try:
+        events = reader.events()
+    finally:
+        reader.close()
+    manifest = next((e.payload for e in events if e.type == "run_manifest"), None)
+    if manifest is None:
+        raise ValueError(f"{src} has no run manifest")
+    if manifest["config"]["org"]["name"] != lc.condition.org.name:
+        raise ValueError("cannot continue a run of a different org")
+    stopped = next((e.payload for e in events if e.type == "run_stopped"), None)
+    finished_normally = stopped is not None and all(
+        r in ("deadline", "budget_exhausted") for r in stopped["stop_reasons"].values())
+    if lineage.mode == "resume" and finished_normally:
+        raise ValueError("that run finished normally; use --continue-from instead of --resume")
+    unknown = set(lineage.reset_memory) - {a.id for a in lc.condition.agents}
+    if unknown:
+        raise ValueError(f"--reset-memory names unknown agents: {sorted(unknown)}")
+    exported = HarnessState.from_events(events).export(reset_memory=set(lineage.reset_memory))
+    # Forward link in the source run, then take its final hash: the chain continues across runs.
+    src_store = EventStore(src, run_id=manifest["run_id"], condition_id=manifest["condition_id"],
+                           timezone=manifest["config"]["org"]["timezone"], clock=clock)
+    try:
+        fwd = src_store.append("lineage_forward", {"continued_in": new_run_id, "mode": lineage.mode})
+    finally:
+        src_store.close()
+    return {"mode": lineage.mode, "source_run_id": manifest["run_id"], "source_final_seq": fwd.seq,
+            "source_final_hash": fwd.hash, "reset_memory": sorted(lineage.reset_memory),
+            "source_agents": manifest.get("agents") or {}, "state": exported}
+
+
 async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, clock: Clock,
               models: dict[str, ModelClient], keys: dict[str, str], ignore_hours: bool = False,
-              http: httpx2.AsyncClient | None = None, run_id: str | None = None) -> RunResult:
+              http: httpx2.AsyncClient | None = None, run_id: str | None = None,
+              lineage: Lineage | None = None, registry_path: Path | None = None) -> RunResult:
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
     run_dir = runs_root / run_id
     if run_dir.exists():
         raise FileExistsError(run_dir)
+    imported = _prepare_lineage(lineage, lc, run_id, clock) if lineage else None
+    registry = AgentRegistry(registry_path or runs_root / "agents.db")
+    try:
+        identities = registry.register_run(
+            org=cond.org.name, run_id=run_id, started_at=iso(clock.now()), config_hash=lc.config_hash,
+            mode=imported["mode"] if imported else "fresh",
+            agents=[AgentSpecLite(a.id, a.model.provider, a.model.model_id) for a in cond.agents],
+            reset_memory=imported["reset_memory"] if imported else (),
+            known_uids={h: v["agent_uid"] for h, v in imported["source_agents"].items()} if imported else None)
+    finally:
+        registry.close()
     store = EventStore(run_dir, run_id=run_id, condition_id=cond.condition_id, timezone=cond.org.timezone,
                        clock=clock)
     state = HarnessState()
-    rec = Recorder(store, state)
+    rec = Recorder(store, state, {h: i.incarnation for h, i in identities.items()})
     own_http = http is None
     http = http or httpx2.AsyncClient(follow_redirects=True)
     try:
@@ -107,7 +163,16 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         manifest["system_prompt_blobs"] = {aid: store.put_blob(p.encode("utf-8"), "text/plain; charset=utf-8")
                                            for aid, p in prompts.items()}
         manifest["tool_schema_blobs"] = {aid: store.put_json_blob(s) for aid, s in schemas.items()}
+        manifest["agents"] = {h: i.to_dict() for h, i in identities.items()}
+        manifest["lineage"] = ({k: imported[k] for k in ("mode", "source_run_id", "source_final_seq",
+                                                          "source_final_hash", "reset_memory")}
+                               if imported else {"mode": "fresh"})
         rec("run_manifest", manifest)
+        import_seq = 0
+        if imported:
+            ev = rec("state_import", {k: imported[k] for k in ("mode", "source_run_id", "source_final_seq",
+                                                                "source_final_hash", "reset_memory", "state")})
+            import_seq = ev.seq
         rec("run_started", {"start": iso(start), "deadline": iso(deadline)})
 
         hooks = _Hooks()
@@ -115,12 +180,14 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                              agent_daily_caps={a.id: a.daily_cap_usd for a in cond.agents},
                              warn_fraction=cond.budget.warn_fraction, price_table=lc.price_table,
                              tz=cond.org.timezone, clock=clock, log=rec)
+        budget.seed(state.spend_day, state.spend_agent_day)  # empty unless this run continues another
         hooks.budget, hooks.state = budget, state
         runtimes: dict[str, AgentRuntime] = {}
         for a in cond.agents:
             runtimes[a.id] = AgentRuntime(lc=lc, agent_id=a.id, registry=registries[a.id], model=models[a.id],
                                           recorder=rec, budget=budget, clock=clock, http=http, keys=keys,
-                                          hooks=hooks)
+                                          hooks=hooks, incarnation=identities[a.id].incarnation,
+                                          last_wake_seq=import_seq)
 
             async def wake(agent_id: str, reason: str) -> None:
                 await runtimes[agent_id].wake(reason)
@@ -130,6 +197,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
 
             hooks.schedulers[a.id] = AgentScheduler(a.id, a.schedule, cond.org.timezone, clock, wake, log,
                                                     ignore_hours=ignore_hours)
+            hooks.schedulers[a.id].state = schedule_state_from(state.schedule.get(a.id))
 
         try:
             await asyncio.gather(*(s.run(deadline) for s in hooks.schedulers.values()))
@@ -144,6 +212,16 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         if own_http:
             await http.aclose()
         store.close()
+
+
+def schedule_state_from(s: dict[str, Any] | None) -> AgentScheduleState:
+    """Scheduler state carried over from a previous run (daily wake counts, sleep_until, last wake)."""
+    if not s:
+        return AgentScheduleState()
+    parse = lambda v: datetime.fromisoformat(v) if v else None  # noqa: E731
+    return AgentScheduleState(last_start=parse(s["last_start"]), last_end=parse(s["last_end"]),
+                              sleep_until=parse(s["sleep_until"]),
+                              wakes_by_date={date.fromisoformat(d): n for d, n in s["wakes_by_date"].items()})
 
 
 def _file_text(lc: LoadedCondition, path: str) -> str:

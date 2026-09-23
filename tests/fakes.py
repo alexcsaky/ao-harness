@@ -46,13 +46,14 @@ def web_handler(calls: list):
     return handler
 
 
-async def scripted_run(tmp_path: Path, script, *, minutes: float = 25, keys=None, cond=None, **kw):
+async def scripted_run(tmp_path: Path, script, *, minutes: float = 25, keys=None, cond=None,
+                       run_id: str = "testrun", start=WED_10_PT, model=None, **kw):
     lc = cond or load_condition(TEST_COND, root=REPO)
     calls: list = []
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls)))
-    model = FakeModelClient(script)
-    result = await run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=FakeClock(WED_10_PT),
+    model = model or FakeModelClient(script)
+    result = await run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=FakeClock(start),
                        models={"livia": model}, keys=keys or {"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k"},
-                       http=http, run_id="testrun", **kw)
+                       http=http, run_id=run_id, **kw)
     await http.aclose()
     return result, model, calls

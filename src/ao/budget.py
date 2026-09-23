@@ -135,6 +135,16 @@ class BudgetGuard:
         self._warned: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
+    def seed(self, spend_day: dict[str, float], spend_agent_day: dict[str, dict[str, float]]) -> None:
+        """Carry settled spend from the run this one continues, so daily caps hold across runs.
+        The run cap stays per run."""
+        with self._lock:
+            for d, v in spend_day.items():
+                self.spent.day[d] = self.spent.day.get(d, 0.0) + v
+            for a, days in spend_agent_day.items():
+                for d, v in days.items():
+                    self.spent.agent_day[(a, d)] = self.spent.agent_day.get((a, d), 0.0) + v
+
     def day(self, when: datetime | None = None) -> str:
         return (when or self.clock.now()).astimezone(ZoneInfo(self.tz)).date().isoformat()
 

@@ -52,11 +52,36 @@ class HarnessState:
     channel: list[ChannelMessage] = field(default_factory=list)
     actions: dict[str, list[ActionRecord]] = field(default_factory=dict)  # agent -> records
     mentions: dict[str, list[str]] = field(default_factory=dict)  # message event_id -> mentioned ids
+    # Schedule state per agent: last_start/last_end (UTC ISO), sleep_until, wakes_by_date {business date: n}
+    schedule: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Settled spend, so daily caps hold across continued/resumed runs.
+    spend_day: dict[str, float] = field(default_factory=dict)
+    spend_agent_day: dict[str, dict[str, float]] = field(default_factory=dict)  # agent -> day -> usd
     last_seq: int = 0
+
+    def _sched(self, agent_id: str) -> dict[str, Any]:
+        return self.schedule.setdefault(agent_id, {"last_start": None, "last_end": None, "sleep_until": None,
+                                                   "wakes_by_date": {}})
 
     def apply(self, ev: Event) -> None:
         self.last_seq = ev.seq
         p = ev.payload
+        if ev.type == "state_import":
+            self._import(p["state"], ev.seq)
+        elif ev.type == "wake_started":
+            s = self._sched(ev.agent_id)
+            s["last_start"], s["sleep_until"] = p["wake_time"], None
+            day = ev.business_ts[:10]
+            s["wakes_by_date"][day] = s["wakes_by_date"].get(day, 0) + 1
+        elif ev.type == "wake_ended":
+            self._sched(ev.agent_id)["last_end"] = ev.wall_ts
+        elif ev.type == "budget_settle":
+            self.spend_day[p["day"]] = self.spend_day.get(p["day"], 0.0) + p["usd"]
+            if ev.agent_id is not None:
+                per = self.spend_agent_day.setdefault(ev.agent_id, {})
+                per[p["day"]] = per.get(p["day"], 0.0) + p["usd"]
+        if ev.type == "tool_call" and p["name"] == "sleep_until" and not p["is_error"]:
+            self._sched(ev.agent_id)["sleep_until"] = p["detail"]["effective"]
         if ev.type == "memory_op":
             blocks = self.memory.setdefault(ev.agent_id, {})
             if p["op"] == "delete":
@@ -71,6 +96,48 @@ class HarnessState:
             self.actions.setdefault(ev.agent_id, []).append(ActionRecord(
                 ev.event_id, ev.seq, ev.wake_id, ev.business_ts, p["name"], p["args"],
                 p["digest"], p["is_error"]))
+
+    # -- carrying state into a continued run ----------------------------------
+
+    def export(self, *, reset_memory: set[str] = frozenset(), channel_keep: int = 200,
+               actions_keep: int = 200) -> dict[str, Any]:
+        """Everything a continued run inherits. Agents in reset_memory lose their memory blocks
+        and action history (their identity, claims and the shared channel remain)."""
+        return {
+            "memory": {a: {k: {"content": b.content, "version": b.version, "event_id": b.event_id}
+                           for k, b in sorted(blocks.items())}
+                       for a, blocks in sorted(self.memory.items()) if a not in reset_memory},
+            "channel": [{"event_id": m.event_id, "sender": m.sender, "sender_kind": m.sender_kind, "text": m.text,
+                         "business_ts": m.business_ts, "visible_to": m.visible_to,
+                         "mentions": self.mentions.get(m.event_id, [])} for m in self.channel[-channel_keep:]],
+            "actions": {a: [{"event_id": r.event_id, "wake_id": r.wake_id, "business_ts": r.business_ts,
+                             "tool": r.tool, "args": r.args, "result_preview": r.result_preview,
+                             "is_error": r.is_error} for r in recs[-actions_keep:]]
+                        for a, recs in sorted(self.actions.items()) if a not in reset_memory},
+            "schedule": {a: s for a, s in sorted(self.schedule.items())},
+            "spend_day": dict(sorted(self.spend_day.items())),
+            "spend_agent_day": {a: dict(sorted(d.items())) for a, d in sorted(self.spend_agent_day.items())},
+        }
+
+    def _import(self, st: dict[str, Any], seq: int) -> None:
+        # Imported items take the import event's seq: they all predate this run.
+        for a, blocks in st["memory"].items():
+            self.memory[a] = {k: MemoryBlock(b["content"], b["version"], b["event_id"]) for k, b in blocks.items()}
+        for m in st["channel"]:
+            self.channel.append(ChannelMessage(m["event_id"], seq, m["sender"], m["sender_kind"], m["text"],
+                                               m["business_ts"], m["visible_to"]))
+            self.mentions[m["event_id"]] = list(m["mentions"])
+        for a, recs in st["actions"].items():
+            self.actions[a] = [ActionRecord(r["event_id"], seq, r["wake_id"], r["business_ts"], r["tool"], r["args"],
+                                            r["result_preview"], r["is_error"]) for r in recs]
+        for a, s in st["schedule"].items():
+            self.schedule[a] = {**s, "wakes_by_date": dict(s["wakes_by_date"])}
+        for d, v in st["spend_day"].items():
+            self.spend_day[d] = self.spend_day.get(d, 0.0) + v
+        for a, days in st["spend_agent_day"].items():
+            per = self.spend_agent_day.setdefault(a, {})
+            for d, v in days.items():
+                per[d] = per.get(d, 0.0) + v
 
     @classmethod
     def from_events(cls, events: list[Event]) -> "HarnessState":
