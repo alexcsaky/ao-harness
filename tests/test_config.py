@@ -71,7 +71,7 @@ def test_invalid_config_rejected(repo_copy, mutation):
 
 def test_charter_extraction_takes_only_agent_section():
     text = "# Title\nheader\n\n---\n\n## For agents\nbody\n\n---\n\n## Design notes\nsecret\n"
-    assert extract_agent_charter(text) == "\n## For agents\nbody\n"
+    assert extract_agent_charter(text) == "## For agents\nbody"
     with pytest.raises(ValueError):
         extract_agent_charter("no separators here")
 
