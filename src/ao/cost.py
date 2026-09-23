@@ -57,6 +57,26 @@ class CostReport:
         return "\n".join(out)
 
 
+def cost_by_utc_day(runs_dir: str | Path) -> dict[str, dict[str, float]]:
+    """Model spend per UTC day across every run folder, per provider/model.
+
+    For reconciling with a provider console that reports a dedicated
+    workspace's spend by day: every call billed to it should be in some run.
+    """
+    totals: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for d in sorted(Path(runs_dir).glob("*")):
+        if not (d / "events.db").exists():
+            continue
+        r = EventReader(d)
+        try:
+            for e in r.events(types=["model_call"]):
+                day = e.wall_ts[:10]  # wall_ts is UTC
+                totals[day][f"{e.payload['provider']}/{e.payload['model']}"] += e.payload["cost"]["usd"]
+        finally:
+            r.close()
+    return {day: dict(v) for day, v in sorted(totals.items())}
+
+
 def cost_report(run_dir: str | Path) -> CostReport:
     rep = CostReport()
     r = EventReader(run_dir)

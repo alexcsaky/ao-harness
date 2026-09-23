@@ -101,6 +101,19 @@ def cmd_cost(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cost_by_day(args: argparse.Namespace) -> int:
+    from ao.cost import cost_by_utc_day
+
+    grand = 0.0
+    for day, models in cost_by_utc_day(Path(args.runs_dir)).items():
+        day_total = sum(models.values())
+        grand += day_total
+        print(f"{day} (UTC)  ${day_total:.5f}   " + ", ".join(f"{m} ${v:.5f}" for m, v in sorted(models.items())))
+    print(f"all days          ${grand:.5f}")
+    print("Calls made outside runs (e.g. the live smoke test) are not included.")
+    return 0
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -135,6 +148,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("run_dir")
     c.add_argument("--console-usd", type=float, default=None, help="provider console figure to compare with")
     c.set_defaults(func=cmd_cost)
+
+    cd = sub.add_parser("cost-by-day", help="model spend per UTC day across all runs (for console reconciliation)")
+    cd.add_argument("--runs-dir", default="runs")
+    cd.set_defaults(func=cmd_cost_by_day)
 
     u = sub.add_parser("ui", help="read-only operator interface on 127.0.0.1")
     u.add_argument("--runs-dir", default="runs")

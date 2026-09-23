@@ -62,3 +62,12 @@ async def test_cost_report_totals(tmp_path):
     assert rep.tool_usd == {"exa/search": pytest.approx(0.008)}
     assert "PASS" in rep.text(console_usd=rep.model_usd * 1.03)
     assert "FAIL" in rep.text(console_usd=rep.model_usd * 1.2)
+
+
+async def test_cost_by_day_sums_runs(tmp_path):
+    from ao.cost import cost_by_utc_day
+
+    result, model, _ = await scripted_run(tmp_path, happy_script, minutes=15)
+    days = cost_by_utc_day(tmp_path)
+    assert list(days) == ["2026-09-23"]
+    assert sum(days["2026-09-23"].values()) == pytest.approx(cost_report(result.run_dir).model_usd)
