@@ -11,8 +11,8 @@
 - [x] 8. Runtime + context builder + digest
 - [x] 9. Reconstruct (`ao reconstruct`: re-derived == logged == wire, transcript.md) and `ao cost`
 - [x] 10. Read-only UI (`ao ui`, 127.0.0.1:8765)
-- [ ] 11. Dry run: Haiku smoke test, then 10-minute Opus run (needs `.env` keys)
-- [ ] 12. Subagent review against the brief (running before the live runs)
+- [x] 11. Dry runs (23 Sep): Haiku smoke test passed; Opus runs 20260923-221908-qxxnf7 (10 min, 13 calls, $0.68) and 20260923-222258-xhe8mb (12 min, 2 wakes, 15 calls, $0.73). verify PASS, reconstruct 13/13 and 15/15, 1h system cache read across wakes confirmed.
+- [x] 12. Subagent review: 2 crash bugs (unicode), PII tagging gap, 4 minor; all fixed with tests (commit 0dbcf9e)
 - [ ] 13. Acceptance test (one-hour run)
 
 ## Implementation notes (differences from PLAN.md detail)
@@ -25,11 +25,15 @@
 - Not told to agents in M0: that they are monitored/logged (monitoring disclosure is a later condition field).
 - The M0 niche for Livia is property management (the charter says recruitment research is already under way).
 
+## Early cost cross-check (free)
+Harness-computed Anthropic spend in the ao-harness workspace on 2026-09-23 (UTC): $1.1849
+(Haiku smoke $0.00141 + dry runs $0.56975 + $0.61377). Compare with the Console's figure for that day.
+
 ## Open questions for Alex
 - Working hours assumed 08:00–18:00 Mon–Fri America/Los_Angeles.
 - brief.md line 6 still says "full replacement for Pion"; framing is now "parallel test".
 - Coding-tool threshold and choice (brief "Still open"), not needed until later milestones.
 
 ## Next
-- Alex: create `.env` with ANTHROPIC_API_KEY (ao-harness workspace) and EXA_API_KEY.
-- Then: live Haiku smoke test (<$0.01), 10-minute Opus dry run (~$0.50–1), one-hour acceptance run (≤$5 cap).
+- One-hour acceptance run on a day with no other ao-harness workspace use: see docs/ACCEPTANCE_M0.md.
+- Observed: Livia finishes step 1 in 1-2 wakes and then sleep_until next morning, so an hour-long run may have few calls.
