@@ -13,6 +13,7 @@
 - [x] 10. Read-only UI (`ao ui`, 127.0.0.1:8765)
 - [x] 11. Dry runs (23 Sep): Haiku smoke test passed; Opus runs 20260923-221908-qxxnf7 (10 min, 13 calls, $0.68) and 20260923-222258-xhe8mb (12 min, 2 wakes, 15 calls, $0.73). verify PASS, reconstruct 13/13 and 15/15, 1h system cache read across wakes confirmed.
 - [x] 12. Subagent review: 2 crash bugs (unicode), PII tagging gap, 4 minor; all fixed with tests (commit 0dbcf9e)
+- [x] 12b. Continuous-work check (run 20260923-224021-06vt5h, 15 min): 2 wakes of 23 and 16 steps, no sleep_until, $2.25 total ($2.03 model + $0.22 Exa). verify PASS, reconstruct 39/39. Self-directed work stayed on-charter (samples, prospect list, price proposal, call script; no contact).
 - [ ] 13. Acceptance test (one-hour run)
 
 ## Implementation notes (differences from PLAN.md detail)
@@ -28,8 +29,9 @@
 - platform_v2.md names Operon's goal directly; make it org-neutral (read the goal from the charter) when a second org exists.
 
 ## Early cost cross-check (free)
-Harness-computed Anthropic spend in the ao-harness workspace on 2026-09-23 (UTC): $1.1849
-(Haiku smoke $0.00141 + dry runs $0.56975 + $0.61377). Compare with the Console's figure for that day.
+Harness-computed Anthropic spend in the ao-harness workspace on 2026-09-23 (UTC): $3.2145
+(Haiku smoke $0.00141 + dry runs $0.56975 + $0.61377 + continuous check $2.02954). Compare with the Console's figure for that day.
+Exa that day: 16+16+32 searches = $0.448 (Exa-reported).
 
 ## Open questions for Alex
 - Working hours assumed 08:00–18:00 Mon–Fri America/Los_Angeles.
@@ -40,3 +42,8 @@ Harness-computed Anthropic spend in the ao-harness workspace on 2026-09-23 (UTC)
 - One-hour acceptance run on a day with no other ao-harness workspace use: see docs/ACCEPTANCE_M0.md.
 - Observed on the task-bounded prompts: Livia finished step 1 in 1-2 wakes, then called sleep_until for the next morning. Continuous prompts replace this.
 - Acceptance run estimate with continuous work at a 10-minute heartbeat: about $3.50-4 plus search. The $5 cap's worst-case reservation may stop her at about $4.10 before the hour ends. That still counts as a valid run and tests the hard stop live (Alex's decision: keep 10 min, keep the $5 cap).
+
+## Cost finding (23 Sep, continuous prompts)
+A continuous wake costs about $1.10: 16-23 steps, with context growing to about 100k tokens. At a 10-minute heartbeat that is about $6.60 an hour, so:
+- The one-hour acceptance run will likely hit the $5 cap's reservation limit at about $4.10, around 35-40 minutes in. The run then ends early with stop reason budget_exhausted.
+- A working day would cost about $66, above the $30 cap. Decide before M1: heartbeat length, a per-wake step or context budget, effort level.
