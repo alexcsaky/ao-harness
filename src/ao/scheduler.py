@@ -60,11 +60,8 @@ def _next_window_start(local: datetime, sched: Schedule) -> datetime:
         if WEEKDAYS[d.weekday()] not in wh.days:
             continue
         start = datetime.combine(d, wh.start, tzinfo=tz)
-        if start >= local:
+        if start >= local:  # later today (before hours) or a later working day
             return start
-        end = datetime.combine(d, wh.end, tzinfo=tz)
-        if local < end:  # inside today's hours but not in_window can't happen; kept for safety
-            return local
     raise ValueError("no working window within a week")
 
 
