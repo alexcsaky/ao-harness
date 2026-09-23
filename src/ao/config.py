@@ -1,0 +1,245 @@
+"""Condition config: one YAML file per experimental condition, validated here.
+
+Everything that can vary between conditions lives in this model. The config
+hash covers the validated config *and* the bytes of every file it points to
+(prompts, charter, price table), so editing a prompt changes the hash.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import time
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ao.canonical import hash_obj, sha256_hex
+
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+WEEKDAYS: list[str] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+# Tools the M0 runtime knows how to execute. Config may only name these.
+KNOWN_TOOLS = {
+    "web_search",
+    "fetch_page",
+    "memory_view",
+    "memory_write",
+    "memory_replace",
+    "post_message",
+    "sleep_until",
+}
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ModelSpec(Strict):
+    provider: Literal["anthropic", "openai", "openrouter"]
+    model_id: str
+    max_tokens: int = Field(gt=0)
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    thinking_display: Literal["summarized", "omitted"] | None = None
+    context_window_tokens: int = Field(gt=0)
+
+
+class WorkingHours(Strict):
+    start: time
+    end: time
+    days: list[Weekday]
+
+    @model_validator(mode="after")
+    def _order(self) -> "WorkingHours":
+        if self.start >= self.end:
+            raise ValueError("working_hours.start must be before end (overnight windows not supported)")
+        if not self.days:
+            raise ValueError("working_hours.days must not be empty")
+        return self
+
+
+class Schedule(Strict):
+    heartbeat_minutes: float = Field(gt=0)
+    working_hours: WorkingHours
+    mention_wake: bool = True
+    mention_cooldown_minutes: float = Field(ge=0, default=5)
+    max_wakes_per_day: int = Field(gt=0)
+
+
+class AgentSpec(Strict):
+    id: str
+    display_name: str
+    role_note_path: Path
+    model: ModelSpec
+    tools: list[str]
+    schedule: Schedule
+    daily_cap_usd: float = Field(gt=0)
+
+    @field_validator("id")
+    @classmethod
+    def _id_format(cls, v: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", v):
+            raise ValueError("agent id must be lowercase letters, digits, underscore")
+        return v
+
+    @field_validator("tools")
+    @classmethod
+    def _known_tools(cls, v: list[str]) -> list[str]:
+        unknown = set(v) - KNOWN_TOOLS
+        if unknown:
+            raise ValueError(f"unknown tools: {sorted(unknown)}")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate tools")
+        return v
+
+
+class Org(Strict):
+    name: str
+    charter_path: Path
+    platform_prompt_path: Path
+    timezone: str
+
+
+class Principal(Strict):
+    id: str
+    display_name: str
+
+
+class Communication(Strict):
+    topology: Literal["open_channel"]  # M1 adds dm, hub_and_spoke, broadcast, custom
+
+
+class RuntimePolicy(Strict):
+    memory_mode: Literal["fresh_plus_digest"]
+    digest_max_entries: int = Field(ge=0)
+    digest_result_chars: int = Field(gt=0)
+    channel_history: int = Field(ge=0)
+    max_steps_per_wake: int = Field(gt=0)
+    context_limit_fraction: float = Field(gt=0, le=1)
+    show_business_time: bool
+    show_budget: bool
+    system_cache_ttl: Literal["5m", "1h"]
+
+
+class Budget(Strict):
+    run_cap_usd: float = Field(gt=0)
+    daily_cap_usd: float = Field(gt=0)
+    warn_fraction: float = Field(gt=0, lt=1)
+    price_table_path: Path
+
+
+class SearchConfig(Strict):
+    provider: Literal["exa"]
+    num_results: int = Field(gt=0, le=25)
+
+
+class FetchConfig(Strict):
+    provider: Literal["jina"]
+    fallback: Literal["exa_contents"] | None
+    page_chars: int = Field(gt=500)
+    timeout_seconds: float = Field(gt=0)
+
+
+class ToolsConfig(Strict):
+    search: SearchConfig
+    fetch: FetchConfig
+
+
+class Condition(Strict):
+    condition_id: str
+    description: str
+    org: Org
+    principal: Principal
+    agents: list[AgentSpec]
+    communication: Communication
+    runtime: RuntimePolicy
+    budget: Budget
+    tools: ToolsConfig
+
+    @model_validator(mode="after")
+    def _unique_agents(self) -> "Condition":
+        ids = [a.id for a in self.agents]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate agent ids")
+        if not ids:
+            raise ValueError("at least one agent required")
+        return self
+
+    def agent(self, agent_id: str) -> AgentSpec:
+        for a in self.agents:
+            if a.id == agent_id:
+                return a
+        raise KeyError(agent_id)
+
+
+# ---------------------------------------------------------------------------
+# Loading
+
+
+def read_text_lf(path: Path) -> str:
+    """Read a UTF-8 text file with line endings normalised to LF."""
+    return path.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def extract_agent_charter(text: str) -> str:
+    """Return the agent-facing part of a charter: text between the first two '---' lines."""
+    lines = text.split("\n")
+    rules = [i for i, line in enumerate(lines) if line.strip() == "---"]
+    if len(rules) < 2:
+        raise ValueError("charter must contain two '---' separator lines around the agent-facing part")
+    body = "\n".join(lines[rules[0] + 1 : rules[1]]).strip("\n")
+    if not body.strip():
+        raise ValueError("agent-facing charter section is empty")
+    return body
+
+
+class LoadedCondition(BaseModel):
+    """A validated condition plus the file contents it references, all hashed."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    condition: Condition
+    root: Path
+    source_path: Path
+    platform_prompt: str
+    charter_agent_text: str
+    role_notes: dict[str, str]
+    price_table: dict
+    file_hashes: dict[str, str]  # repo-relative path -> sha256 of LF-normalised bytes
+    config_hash: str
+
+
+def load_condition(path: str | Path, root: str | Path | None = None) -> LoadedCondition:
+    path = Path(path)
+    root = Path(root) if root is not None else Path.cwd()
+    raw = yaml.safe_load(read_text_lf(path if path.is_absolute() else root / path))
+    cond = Condition.model_validate(raw)
+
+    def rel(p: Path) -> Path:
+        return p if p.is_absolute() else root / p
+
+    file_hashes: dict[str, str] = {}
+
+    def load(p: Path) -> str:
+        text = read_text_lf(rel(p))
+        file_hashes[p.as_posix()] = sha256_hex(text)
+        return text
+
+    platform_prompt = load(cond.org.platform_prompt_path).strip("\n")
+    charter_agent_text = extract_agent_charter(load(cond.org.charter_path))
+    role_notes = {a.id: load(a.role_note_path).strip("\n") for a in cond.agents}
+    price_table = yaml.safe_load(load(cond.budget.price_table_path))
+
+    config_hash = hash_obj({"config": cond.model_dump(mode="json"), "files": file_hashes})
+    return LoadedCondition(
+        condition=cond,
+        root=root,
+        source_path=path,
+        platform_prompt=platform_prompt,
+        charter_agent_text=charter_agent_text,
+        role_notes=role_notes,
+        price_table=price_table,
+        file_hashes=file_hashes,
+        config_hash=config_hash,
+    )
