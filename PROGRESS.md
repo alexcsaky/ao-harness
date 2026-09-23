@@ -14,7 +14,7 @@
 - [x] 11. Dry runs (23 Sep): Haiku smoke test passed; Opus runs 20260923-221908-qxxnf7 (10 min, 13 calls, $0.68) and 20260923-222258-xhe8mb (12 min, 2 wakes, 15 calls, $0.73). verify PASS, reconstruct 13/13 and 15/15, 1h system cache read across wakes confirmed.
 - [x] 12. Subagent review: 2 crash bugs (unicode), PII tagging gap, 4 minor; all fixed with tests (commit 0dbcf9e)
 - [x] 12b. Continuous-work check (run 20260923-224021-06vt5h, 15 min): 2 wakes of 23 and 16 steps, no sleep_until, $2.25 total ($2.03 model + $0.22 Exa). verify PASS, reconstruct 39/39. Self-directed work stayed on-charter (samples, prospect list, price proposal, call script; no contact).
-- [ ] 13. Acceptance test (one-hour run)
+- [~] 13. Acceptance run started 23 Sep 23:38 UTC: runs/20260923-233805-r0j9cj. TODO: verify, reconstruct, then compare the Console cost for 23-24 Sep UTC with `ao cost-by-day` + $0.00141 (Haiku smoke).
 
 ## Implementation notes (differences from PLAN.md detail)
 - No separate `spend` table: spend is computed from `model_call` and `budget_settle` events (`ao cost`), so there is one source of truth.
@@ -47,3 +47,13 @@ Exa that day: 16+16+32 searches = $0.448 (Exa-reported).
 A continuous wake costs about $1.10: 16-23 steps, with context growing to about 100k tokens. At a 10-minute heartbeat that is about $6.60 an hour, so:
 - The one-hour acceptance run will likely hit the $5 cap's reservation limit at about $4.10, around 35-40 minutes in. The run then ends early with stop reason budget_exhausted.
 - A working day would cost about $66, above the $30 cap. Decide before M1: heartbeat length, a per-wake step or context budget, effort level.
+
+# Milestone 1 (in progress). Plan: PLAN_M1.md
+- [ ] 0. Persistent identity (registry, incarnations, continue/resume, lineage)
+- [ ] 1. Neutral context + renderers
+- [ ] 2. OpenAI / GPT-6 Astra (needs OPENAI_API_KEY in .env)
+- [ ] 3. Multi-agent runtime + operon_m1 + role notes (Alex reviews role notes)
+- [ ] 4. Router + DMs  - [ ] 5. Claims  - [ ] 6. Work log/toolkit/files/evidence
+- [ ] 7. Wrap-up budget, consolidation, search_history  - [ ] 8. Subagents
+- [ ] 9. Inbox + UI write side  - [ ] 10. Reviews/track record  - [ ] 11. ao audit
+- [ ] 12. Pilot  - [ ] 13. Review  - [ ] 14. 24-hour acceptance
