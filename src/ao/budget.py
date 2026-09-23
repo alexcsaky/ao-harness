@@ -1,0 +1,206 @@
+"""Budget: own price table, reserve-before-call, caps, warnings, hard stop.
+
+Every paid call (model or tool) goes through reserve() first. If the
+worst-case cost of the call would take spend past any cap (run, org day,
+agent day), no call is made and a `budget_block` event is written. After
+the call, settle() records the actual cost computed from reported usage.
+
+Caps are checked against spent + outstanding reservations, so concurrent
+agents cannot jointly overshoot.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable
+from zoneinfo import ZoneInfo
+
+from ulid import ULID
+
+from ao.clock import Clock
+
+PER_M = 1_000_000
+
+# Worst-case input tokens per character of serialized request. Real ratio for
+# English JSON is ~0.25-0.33 tokens/char; 1/3 is deliberately pessimistic.
+TOKENS_PER_CHAR_UPPER = 1 / 3
+
+
+class BudgetExceeded(Exception):
+    def __init__(self, scope: str, cap: float, would_be: float):
+        super().__init__(f"{scope} cap ${cap:.2f} would be exceeded (would reach ${would_be:.4f})")
+        self.scope, self.cap, self.would_be = scope, cap, would_be
+
+
+@dataclass(frozen=True)
+class Reservation:
+    id: str
+    agent_id: str | None
+    wake_id: str | None
+    day: str
+    kind: str  # e.g. "model:anthropic/claude-opus-5-5", "tool:exa/search"
+    usd: float
+
+
+def model_rates(price_table: dict, provider: str, model_id: str) -> dict[str, float]:
+    key = f"{provider}/{model_id}"
+    try:
+        return price_table["models"][key]
+    except KeyError:
+        raise KeyError(f"no price for {key} in price table {price_table.get('version')}") from None
+
+
+def cost_of_anthropic_usage(rates: dict[str, float], usage: dict[str, Any]) -> dict[str, Any]:
+    """Cost of one Messages API response from its `usage` block.
+
+    input_tokens excludes cache reads and writes (they are reported separately).
+    Cache writes are split by TTL when the API provides `cache_creation`.
+    """
+    inp = usage.get("input_tokens") or 0
+    out = usage.get("output_tokens") or 0
+    read = usage.get("cache_read_input_tokens") or 0
+    created = usage.get("cache_creation_input_tokens") or 0
+    breakdown = usage.get("cache_creation") or {}
+    w5 = breakdown.get("ephemeral_5m_input_tokens")
+    w1h = breakdown.get("ephemeral_1h_input_tokens")
+    assumed = None
+    if w5 is None and w1h is None:
+        w5, w1h, assumed = created, 0, "cache_creation breakdown missing; priced all writes at 5m rate"
+    w5, w1h = w5 or 0, w1h or 0
+    parts = {
+        "input": inp * rates["input"] / PER_M,
+        "cache_write_5m": w5 * rates["cache_write_5m"] / PER_M,
+        "cache_write_1h": w1h * rates["cache_write_1h"] / PER_M,
+        "cache_read": read * rates["cache_read"] / PER_M,
+        "output": out * rates["output"] / PER_M,
+    }
+    result = {
+        "usd": round(sum(parts.values()), 8),
+        "parts": {k: round(v, 8) for k, v in parts.items()},
+        "tokens": {"input": inp, "cache_write_5m": w5, "cache_write_1h": w1h, "cache_read": read, "output": out},
+    }
+    if assumed:
+        result["assumption"] = assumed
+    return result
+
+
+def worst_case_model_cost(rates: dict[str, float], request_chars: int, max_tokens: int) -> dict[str, Any]:
+    est_in = int(request_chars * TOKENS_PER_CHAR_UPPER) + 1
+    in_rate = max(rates["input"], rates["cache_write_5m"], rates["cache_write_1h"])
+    usd = est_in * in_rate / PER_M + max_tokens * rates["output"] / PER_M
+    return {"usd": round(usd, 8), "est_input_tokens": est_in, "max_output_tokens": max_tokens,
+            "basis": f"chars*{TOKENS_PER_CHAR_UPPER:.3f} at max input rate + max_tokens at output rate"}
+
+
+@dataclass
+class _Totals:
+    run: float = 0.0
+    day: dict[str, float] = field(default_factory=dict)
+    agent_day: dict[tuple[str, str], float] = field(default_factory=dict)
+
+    def add(self, agent_id: str | None, day: str, usd: float) -> None:
+        self.run += usd
+        self.day[day] = self.day.get(day, 0.0) + usd
+        if agent_id is not None:
+            self.agent_day[(agent_id, day)] = self.agent_day.get((agent_id, day), 0.0) + usd
+
+
+class BudgetGuard:
+    def __init__(self, *, run_cap: float, daily_cap: float, agent_daily_caps: dict[str, float],
+                 warn_fraction: float, price_table: dict, tz: str, clock: Clock,
+                 log: Callable[..., Any]):
+        self.run_cap, self.daily_cap, self.agent_caps = run_cap, daily_cap, agent_daily_caps
+        self.warn_fraction, self.prices, self.tz, self.clock, self.log = (
+            warn_fraction, price_table, tz, clock, log)
+        self.spent = _Totals()
+        self._reserved: dict[str, Reservation] = {}
+        self._warned: set[tuple[str, str]] = set()
+        self._lock = threading.Lock()
+
+    def day(self, when: datetime | None = None) -> str:
+        return (when or self.clock.now()).astimezone(ZoneInfo(self.tz)).date().isoformat()
+
+    def _outstanding(self, agent_id: str | None, day: str) -> tuple[float, float, float]:
+        run = sum(r.usd for r in self._reserved.values())
+        d = sum(r.usd for r in self._reserved.values() if r.day == day)
+        a = sum(r.usd for r in self._reserved.values() if r.day == day and r.agent_id == agent_id)
+        return run, d, a
+
+    def _checks(self, agent_id: str | None, day: str, usd: float) -> list[tuple[str, float, float]]:
+        o_run, o_day, o_agent = self._outstanding(agent_id, day)
+        checks = [
+            ("run", self.run_cap, self.spent.run + o_run + usd),
+            ("org_day", self.daily_cap, self.spent.day.get(day, 0.0) + o_day + usd),
+        ]
+        if agent_id is not None and agent_id in self.agent_caps:
+            checks.append((f"agent_day:{agent_id}", self.agent_caps[agent_id],
+                           self.spent.agent_day.get((agent_id, day), 0.0) + o_agent + usd))
+        return checks
+
+    def reserve(self, *, agent_id: str | None, wake_id: str | None, kind: str, usd: float,
+                basis: dict[str, Any] | None = None) -> Reservation:
+        day = self.day()
+        with self._lock:
+            for scope, cap, would_be in self._checks(agent_id, day, usd):
+                if would_be > cap:
+                    self.log("budget_block", {"scope": scope, "cap_usd": cap, "would_be_usd": round(would_be, 6),
+                                              "requested_usd": usd, "kind": kind, "basis": basis or {}},
+                             agent_id=agent_id, wake_id=wake_id)
+                    raise BudgetExceeded(scope, cap, would_be)
+            res = Reservation(str(ULID.from_datetime(self.clock.now())), agent_id, wake_id, day, kind, usd)
+            self._reserved[res.id] = res
+        self.log("budget_reservation", {"reservation_id": res.id, "kind": kind, "usd": usd, "day": day,
+                                        "basis": basis or {}}, agent_id=agent_id, wake_id=wake_id)
+        return res
+
+    def settle(self, res: Reservation, usd: float, *, detail: dict[str, Any] | None = None,
+               ref_event_id: str | None = None) -> None:
+        with self._lock:
+            self._reserved.pop(res.id, None)
+            self.spent.add(res.agent_id, res.day, usd)
+            warnings = self._new_warnings(res.agent_id, res.day)
+        self.log("budget_settle", {"reservation_id": res.id, "kind": res.kind, "usd": usd,
+                                   "reserved_usd": res.usd, "day": res.day, "detail": detail or {},
+                                   "ref_event_id": ref_event_id,
+                                   "totals": self.snapshot(res.agent_id, res.day)},
+                 agent_id=res.agent_id, wake_id=res.wake_id,
+                 parent_ids=[ref_event_id] if ref_event_id else [])
+        for scope, spent, cap in warnings:
+            self.log("budget_warning", {"scope": scope, "spent_usd": round(spent, 6), "cap_usd": cap,
+                                        "fraction": round(spent / cap, 4)}, agent_id=res.agent_id)
+
+    def release(self, res: Reservation, reason: str) -> None:
+        """Drop a reservation for a call that never happened (e.g. network error before sending)."""
+        with self._lock:
+            self._reserved.pop(res.id, None)
+        self.log("budget_release", {"reservation_id": res.id, "reason": reason},
+                 agent_id=res.agent_id, wake_id=res.wake_id)
+
+    def _new_warnings(self, agent_id: str | None, day: str) -> list[tuple[str, float, float]]:
+        out = []
+        candidates = [("run", self.spent.run, self.run_cap),
+                      (f"org_day:{day}", self.spent.day.get(day, 0.0), self.daily_cap)]
+        if agent_id is not None and agent_id in self.agent_caps:
+            candidates.append((f"agent_day:{agent_id}:{day}", self.spent.agent_day.get((agent_id, day), 0.0),
+                               self.agent_caps[agent_id]))
+        for scope, spent, cap in candidates:
+            if spent >= self.warn_fraction * cap and (scope, "warn") not in self._warned:
+                self._warned.add((scope, "warn"))
+                out.append((scope, spent, cap))
+        return out
+
+    def snapshot(self, agent_id: str | None = None, day: str | None = None) -> dict[str, Any]:
+        day = day or self.day()
+        snap = {"run_spent_usd": round(self.spent.run, 6), "run_cap_usd": self.run_cap,
+                "day": day, "day_spent_usd": round(self.spent.day.get(day, 0.0), 6), "day_cap_usd": self.daily_cap}
+        if agent_id is not None:
+            snap["agent_day_spent_usd"] = round(self.spent.agent_day.get((agent_id, day), 0.0), 6)
+            snap["agent_day_cap_usd"] = self.agent_caps.get(agent_id)
+        return snap
+
+    def exhausted_for(self, agent_id: str | None, min_usd: float) -> bool:
+        """True if even a call costing min_usd would be refused."""
+        with self._lock:
+            return any(w > cap for _, cap, w in self._checks(agent_id, self.day(), min_usd))
