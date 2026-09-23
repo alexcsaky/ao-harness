@@ -6,7 +6,6 @@ import os
 
 import httpx2
 import pytest
-from dotenv import load_dotenv
 
 import anthropic
 from ao.canonical import canonical_json
@@ -95,8 +94,11 @@ async def test_fallbacks_are_forbidden():
 async def test_live_haiku_smoke_with_tool_roundtrip():
     """Costs well under $0.01. Checks the request shape we use is accepted,
     including passing a response's content blocks back unchanged."""
-    load_dotenv()
-    c = AnthropicClient()
+    from pathlib import Path
+
+    from ao.cli import load_keys
+
+    c = AnthropicClient(api_key=load_keys(Path('.env'))['ANTHROPIC_API_KEY'])
     tool = {"name": "get_number", "description": "Returns a number.",
             "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}}
     req = {"model": "claude-haiku-4-5", "max_tokens": 300,

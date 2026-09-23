@@ -1,0 +1,198 @@
+"""Reconstruct a run from its log alone and prove every request matches.
+
+For every model_call event this re-derives the request with the same pure
+context builder the live run used, from nothing but earlier events and the
+run's own stored config files, and checks three hashes agree:
+
+  re-derived request  ==  logged request blob  ==  bytes sent over the wire
+
+If all three match for every call, every token each agent saw is accounted
+for by the log. It also writes a readable transcript (transcript.md).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ao.canonical import canonical_bytes, canonical_json, hash_obj, sha256_hex
+from ao.config import Condition, build_loaded
+from ao.runtime.context import Step, WakeInfo, build_request, tool_result_block
+from ao.state import HarnessState
+from ao.store.eventstore import Event, EventReader
+from ao.tools import registry_for
+
+
+@dataclass
+class CallCheck:
+    seq: int
+    event_id: str
+    agent_id: str
+    wake_id: str
+    step: int
+    rederived_matches_logged: bool
+    logged_matches_wire: bool
+    note: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.rederived_matches_logged and self.logged_matches_wire
+
+
+@dataclass
+class ReconstructReport:
+    config_hash_ok: bool = True
+    code_drift: list[str] = field(default_factory=list)
+    calls: list[CallCheck] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    transcript_path: Path | None = None
+
+    @property
+    def matched(self) -> int:
+        return sum(c.ok for c in self.calls)
+
+    @property
+    def ok(self) -> bool:
+        return self.config_hash_ok and not self.problems and self.matched == len(self.calls) and len(self.calls) > 0
+
+    def summary(self) -> str:
+        lines = [f"config hash:      {'OK' if self.config_hash_ok else 'MISMATCH'}",
+                 f"code drift:       {'none' if not self.code_drift else '; '.join(self.code_drift)}"]
+        lines.append(f"model calls:      {self.matched}/{len(self.calls)} matched "
+                     "(re-derived == logged == wire)")
+        for c in self.calls:
+            mark = "OK " if c.ok else "BAD"
+            lines.append(f"  {mark} seq {c.seq:>5}  {c.agent_id:<8} wake {c.wake_id[-6:]} step {c.step:>2}  "
+                         f"rederived=logged:{c.rederived_matches_logged!s:<5} logged=wire:{c.logged_matches_wire!s:<5}"
+                         f"{'  ' + c.note if c.note else ''}")
+        lines += [f"  problem: {p}" for p in self.problems]
+        if self.transcript_path:
+            lines.append(f"transcript:       {self.transcript_path}")
+        lines.append("RESULT:           " + ("PASS" if self.ok else "FAIL"))
+        return "\n".join(lines)
+
+
+def _load_condition(reader: EventReader, manifest: dict[str, Any]) -> Any:
+    cond = Condition.model_validate(manifest["config"])
+    texts = {path: reader.get_blob(sha).decode("utf-8") for path, sha in manifest["file_blobs"].items()}
+    return build_loaded(cond, texts, root=reader.run_dir, source_path=Path("<from run>"))
+
+
+def reconstruct(run_dir: str | Path, *, write_transcript: bool = True) -> ReconstructReport:
+    run_dir = Path(run_dir)
+    rep = ReconstructReport()
+    reader = EventReader(run_dir)
+    try:
+        events = reader.events()
+        manifests = [e for e in events if e.type == "run_manifest"]
+        if len(manifests) != 1:
+            rep.problems.append(f"expected 1 run_manifest, found {len(manifests)}")
+            return rep
+        manifest = manifests[0].payload
+        lc = _load_condition(reader, manifest)
+        rep.config_hash_ok = lc.config_hash == manifest["config_hash"]
+
+        from ao.runtime.context import system_prompt
+
+        schemas: dict[str, list[dict]] = {}
+        for a in lc.condition.agents:
+            schemas[a.id] = registry_for(a.tools).schemas()
+            if sha256_hex(system_prompt(lc, a.id)) != manifest["system_prompt_hashes"][a.id]:
+                rep.code_drift.append(f"{a.id}: system prompt assembly differs from the run's")
+            if hash_obj(schemas[a.id]) != manifest["tool_schema_hashes"][a.id]:
+                rep.code_drift.append(f"{a.id}: tool schemas differ from the run's (code changed since)")
+                # Use the schemas the run actually sent, so prompt checks remain meaningful.
+                schemas[a.id] = reader.get_blob_json(manifest["tool_schema_blobs"][a.id])
+
+        by_wake: dict[str, list[Event]] = {}
+        for e in events:
+            if e.wake_id:
+                by_wake.setdefault(e.wake_id, []).append(e)
+
+        transcript: list[str] = [f"# Transcript of run {manifest['run_id']}",
+                                 f"Condition `{manifest['condition_id']}`, config hash `{manifest['config_hash'][:16]}`"]
+        for e in events:
+            if e.type != "wake_started":
+                continue
+            _check_wake(reader, lc, events, e, by_wake[e.wake_id], schemas[e.agent_id], rep, transcript)
+        if write_transcript:
+            rep.transcript_path = run_dir / "transcript.md"
+            rep.transcript_path.write_text("\n".join(transcript) + "\n", encoding="utf-8", newline="\n")
+    finally:
+        reader.close()
+    return rep
+
+
+def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Event, wake_events: list[Event],
+                schemas: list[dict], rep: ReconstructReport, out: list[str]) -> None:
+    p = started.payload
+    info = WakeInfo(wake_id=started.wake_id, reason=p["reason"], wake_time=datetime.fromisoformat(p["wake_time"]),
+                    state_seq=p["state_seq"], previous_wake_seq=p["previous_wake_seq"])
+    frozen = HarnessState.from_events(events[: p["state_seq"]])  # seq starts at 1
+    agent = started.agent_id
+    out += ["", f"## Wake {started.wake_id} — {agent}, {started.business_ts}, reason: {p['reason']}"]
+    steps: list[Step] = []
+    tool_calls = [e for e in wake_events if e.type == "tool_call"]
+    for mc in (e for e in wake_events if e.type == "model_call"):
+        mp = mc.payload
+        req = build_request(lc, agent, schemas, frozen, info, steps)
+        rederived = sha256_hex(canonical_bytes(req))
+        logged_ok = rederived == mp["request_sha"]
+        wire_bytes = reader.get_blob(mp["wire_shas"][-1])
+        wire_ok = sha256_hex(canonical_json(json.loads(wire_bytes))) == mp["request_sha"] == mp["wire_canonical_sha"]
+        note = ""
+        if not logged_ok:
+            note = _first_difference(req, reader.get_blob_json(mp["request_sha"]))
+        rep.calls.append(CallCheck(mc.seq, mc.event_id, agent, started.wake_id, mp["step"], logged_ok, wire_ok, note))
+        if len(steps) == 0:
+            out += ["", "### Wake message (what the agent was shown)", "", "```text",
+                    req["messages"][0]["content"][0]["text"], "```"]
+        response = reader.get_blob_json(mp["response_sha"])
+        content = response.get("content") or []
+        out += ["", f"### Model call {mp['step']} (seq {mc.seq}, {mp['usage'].get('output_tokens')} output tokens, "
+                    f"${mp['cost']['usd']:.4f}, stop: {mp['stop_reason']})"]
+        for b in content:
+            if b.get("type") == "thinking" and b.get("thinking"):
+                out += ["", "_Thinking (summary):_", "", "> " + b["thinking"].replace("\n", "\n> ")]
+            elif b.get("type") == "text" and b.get("text"):
+                out += ["", b["text"]]
+            elif b.get("type") == "tool_use":
+                out += ["", f"**Tool call** `{b['name']}` `{canonical_json(b.get('input', {}))}`"]
+        uses = [b for b in content if b.get("type") == "tool_use"]
+        results = []
+        for u in uses:
+            tc = next((t for t in tool_calls if t.payload["tool_use_id"] == u["id"]), None)
+            if tc is None:
+                if mp["stop_reason"] == "tool_use":
+                    rep.problems.append(f"no tool_call recorded for tool_use {u['id']} (seq {mc.seq})")
+                continue
+            results.append(tool_result_block(u["id"], tc.payload["content"], tc.payload["is_error"]))
+            body = tc.payload["content"]
+            out += ["", f"**Tool result** `{u['name']}`{' (error)' if tc.payload['is_error'] else ''} "
+                        f"(event {tc.event_id}):", "", "```text", body, "```"]
+        steps.append(Step(content, results))
+
+
+def _first_difference(a: Any, b: Any, path: str = "") -> str:
+    if type(a) is not type(b):
+        return f"first difference at {path or '/'}: type {type(a).__name__} vs {type(b).__name__}"
+    if isinstance(a, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a or k not in b:
+                return f"first difference at {path}/{k}: key missing on one side"
+            d = _first_difference(a[k], b[k], f"{path}/{k}")
+            if d:
+                return d
+        return ""
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return f"first difference at {path}: list length {len(a)} vs {len(b)}"
+        for i, (x, y) in enumerate(zip(a, b)):
+            d = _first_difference(x, y, f"{path}/{i}")
+            if d:
+                return d
+        return ""
+    return "" if a == b else f"first difference at {path}"

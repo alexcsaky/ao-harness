@@ -1,0 +1,64 @@
+from datetime import timedelta
+
+import pytest
+import yaml
+
+from ao.cli import load_keys, main, parse_duration
+from ao.cost import cost_report
+from tests.fakes import scripted_run
+from tests.test_runtime import happy_script
+
+
+def test_parse_duration():
+    assert parse_duration("60m") == timedelta(hours=1)
+    assert parse_duration("90s") == timedelta(seconds=90)
+    with pytest.raises(Exception):
+        parse_duration("an hour")
+
+
+def test_run_refuses_cap_over_5_without_approval(tmp_path, monkeypatch, capsys):
+    import shutil
+    from tests.fakes import REPO
+
+    for d in ("config", "orgs"):
+        shutil.copytree(REPO / d, tmp_path / d)
+    p = tmp_path / "config/conditions/operon_m0.yaml"
+    data = yaml.safe_load(p.read_text())
+    data["budget"]["run_cap_usd"] = 6
+    p.write_text(yaml.safe_dump(data))
+    monkeypatch.chdir(tmp_path)
+    assert main(["run", "config/conditions/operon_m0.yaml"]) == 2
+    assert "needs Alex's approval" in capsys.readouterr().out
+
+
+def test_run_refuses_without_anthropic_key(tmp_path, monkeypatch, capsys):
+    import shutil
+    from tests.fakes import REPO
+
+    for d in ("config", "orgs"):
+        shutil.copytree(REPO / d, tmp_path / d)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert main(["run", "config/conditions/operon_m0.yaml", "--env-file", "missing.env"]) == 2
+    assert "ANTHROPIC_API_KEY is not set" in capsys.readouterr().out
+
+
+def test_load_keys_reads_env_file_only_known_names(tmp_path, monkeypatch):
+    # A key set in the process environment must be ignored; compare names only so a
+    # failure can never print a real key value.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "from-environment")
+    f = tmp_path / ".env"
+    f.write_text("ANTHROPIC_API_KEY=abc\nEXA_API_KEY=\nOTHER_SECRET=zzz\n")
+    keys = load_keys(f)
+    assert sorted(keys) == ["ANTHROPIC_API_KEY"]
+    assert keys["ANTHROPIC_API_KEY"] == "abc"
+
+
+async def test_cost_report_totals(tmp_path):
+    result, model, _ = await scripted_run(tmp_path, happy_script, minutes=15)
+    rep = cost_report(result.run_dir)
+    assert len(rep.rows) == len(model.requests)
+    assert rep.model_usd == pytest.approx(len(model.requests) * (100 * 4 + 20 * 20) / 1e6)
+    assert rep.tool_usd == {"exa/search": pytest.approx(0.008)}
+    assert "PASS" in rep.text(console_usd=rep.model_usd * 1.03)
+    assert "FAIL" in rep.text(console_usd=rep.model_usd * 1.2)

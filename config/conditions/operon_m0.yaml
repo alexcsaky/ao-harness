@@ -35,6 +35,8 @@ runtime:
   memory_mode: fresh_plus_digest
   digest_max_entries: 20
   digest_result_chars: 200
+  memory_max_blocks: 20
+  memory_block_chars: 4000
   channel_history: 30
   max_steps_per_wake: 25
   context_limit_fraction: 0.5

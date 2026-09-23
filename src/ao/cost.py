@@ -1,0 +1,78 @@
+"""Cost report for a run, from the event log only.
+
+Shows the harness's computed spend per call, per wake, per agent, per day,
+and the time window to look up in the provider console. With a console
+figure it reports the percentage difference against the 5% acceptance bar.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ao.store.eventstore import EventReader
+
+
+@dataclass
+class CostReport:
+    rows: list[dict] = field(default_factory=list)
+    model_usd: float = 0.0
+    tool_usd: dict[str, float] = field(default_factory=dict)
+    by_agent: dict[str, float] = field(default_factory=dict)
+    by_wake: dict[str, float] = field(default_factory=dict)
+    by_day: dict[str, float] = field(default_factory=dict)
+    window: tuple[str, str] | None = None
+    cache_warnings: list[str] = field(default_factory=list)
+    failed_calls: int = 0
+
+    def text(self, console_usd: float | None = None) -> str:
+        out = ["seq    wake   step  in      cw5m    cw1h    cread   out     usd       request_id"]
+        for r in self.rows:
+            t = r["tokens"]
+            out.append(f"{r['seq']:<6} {r['wake'][-6:]} {r['step']:>4}  {t['input']:<7} {t['cache_write_5m']:<7} "
+                       f"{t['cache_write_1h']:<7} {t['cache_read']:<7} {t['output']:<7} {r['usd']:<9.5f} {r['request_id']}")
+        out += ["", f"model calls:        {len(self.rows)}  (failed attempts logged: {self.failed_calls})",
+                f"model total (USD):  {self.model_usd:.5f}"]
+        for k, v in sorted(self.tool_usd.items()):
+            out.append(f"tool {k:<14} {v:.5f}")
+        out.append(f"by agent:           {', '.join(f'{k}={v:.4f}' for k, v in sorted(self.by_agent.items()))}")
+        out.append(f"by business day:    {', '.join(f'{k}={v:.4f}' for k, v in sorted(self.by_day.items()))}")
+        out.append(f"wakes:              {len(self.by_wake)}")
+        if self.window:
+            out.append(f"model call window:  {self.window[0]}  to  {self.window[1]}  (UTC)")
+        out += [f"cache warning:      {w}" for w in self.cache_warnings]
+        if console_usd is not None:
+            diff = abs(self.model_usd - console_usd) / console_usd * 100 if console_usd else float("inf")
+            out += ["", f"provider console:   {console_usd:.5f}",
+                    f"difference:         {diff:.2f}%  -> {'PASS' if diff <= 5 else 'FAIL'} (bar: 5%)"]
+        return "\n".join(out)
+
+
+def cost_report(run_dir: str | Path) -> CostReport:
+    rep = CostReport()
+    r = EventReader(run_dir)
+    try:
+        calls = r.events(types=["model_call"])
+        for e in calls:
+            p = e.payload
+            usd = p["cost"]["usd"]
+            rep.rows.append({"seq": e.seq, "wake": e.wake_id, "step": p["step"], "tokens": p["cost"]["tokens"],
+                             "usd": usd, "request_id": p.get("request_id"), "wall_ts": e.wall_ts})
+            rep.model_usd += usd
+            rep.by_agent[e.agent_id] = rep.by_agent.get(e.agent_id, 0.0) + usd
+            rep.by_wake[e.wake_id] = rep.by_wake.get(e.wake_id, 0.0) + usd
+            if p["cost"]["tokens"]["cache_read"] == 0 and (p["step"] > 1 or len(rep.by_wake) > 1):
+                rep.cache_warnings.append(f"seq {e.seq}: no cache read (expected a cached prefix)")
+        for e in r.events(types=["budget_settle"]):
+            p = e.payload
+            rep.by_day[p["day"]] = rep.by_day.get(p["day"], 0.0) + p["usd"]
+            if p["kind"].startswith("tool:"):
+                k = p["kind"][5:]
+                rep.tool_usd[k] = rep.tool_usd.get(k, 0.0) + p["usd"]
+        rep.failed_calls = sum(1 for e in r.events(types=["error"]) if e.payload.get("kind") == "model_call_failed")
+        if calls:
+            rep.window = (calls[0].wall_ts, calls[-1].wall_ts)
+    finally:
+        r.close()
+    return rep

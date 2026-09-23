@@ -114,6 +114,8 @@ class RuntimePolicy(Strict):
     memory_mode: Literal["fresh_plus_digest"]
     digest_max_entries: int = Field(ge=0)
     digest_result_chars: int = Field(gt=0)
+    memory_max_blocks: int = Field(gt=0)
+    memory_block_chars: int = Field(gt=0)
     channel_history: int = Field(ge=0)
     max_steps_per_wake: int = Field(gt=0)
     context_limit_fraction: float = Field(gt=0, le=1)
@@ -219,10 +221,26 @@ def load_condition(path: str | Path, root: str | Path | None = None) -> LoadedCo
     def rel(p: Path) -> Path:
         return p if p.is_absolute() else root / p
 
+    texts = {p.as_posix(): read_text_lf(rel(p)) for p in referenced_paths(cond)}
+    return build_loaded(cond, texts, root=root, source_path=path)
+
+
+def referenced_paths(cond: Condition) -> list[Path]:
+    paths = [cond.org.platform_prompt_path, cond.org.charter_path, cond.budget.price_table_path]
+    paths += [a.role_note_path for a in cond.agents]
+    return list(dict.fromkeys(paths))
+
+
+def build_loaded(cond: Condition, texts: dict[str, str], *, root: Path, source_path: Path) -> LoadedCondition:
+    """Build a LoadedCondition from a validated config and the text of every file it references.
+
+    Used both when starting a run (texts read from disk) and when reconstructing
+    one (texts read from the run's own blobs), so both paths hash identically.
+    """
     file_hashes: dict[str, str] = {}
 
     def load(p: Path) -> str:
-        text = read_text_lf(rel(p))
+        text = texts[p.as_posix()]
         file_hashes[p.as_posix()] = sha256_hex(text)
         return text
 
@@ -235,7 +253,7 @@ def load_condition(path: str | Path, root: str | Path | None = None) -> LoadedCo
     return LoadedCondition(
         condition=cond,
         root=root,
-        source_path=path,
+        source_path=source_path,
         platform_prompt=platform_prompt,
         charter_agent_text=charter_agent_text,
         role_notes=role_notes,

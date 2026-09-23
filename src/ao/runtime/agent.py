@@ -1,0 +1,267 @@
+"""The wake loop: build context, call model, execute tools, record, repeat.
+
+The runtime is the only writer of events for an agent. Order of work per
+model step:
+  1. build the request with the pure context builder
+  2. check the context guard, reserve worst-case budget
+  3. call the model (wire bytes captured), settle actual cost
+  4. record model_call (request, wire bytes, raw response as blobs)
+  5. execute each tool_use in order, recording a tool_call per call
+Stop conditions: end_turn, sleep_until, step limit, refusal, max_tokens,
+context guard, budget cap, model error.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable
+
+import httpx2
+from ulid import ULID
+
+from ao.budget import BudgetExceeded, BudgetGuard, cost_of_anthropic_usage, model_rates, worst_case_model_cost
+from ao.canonical import canonical_bytes, canonical_json, sha256_hex
+from ao.clock import Clock, iso
+from ao.config import LoadedCondition
+from ao.models.base import ModelCallError, ModelClient
+from ao.runtime.context import Step, WakeInfo, build_request, tool_result_block
+from ao.state import HarnessState
+from ao.store.eventstore import Event, EventStore
+from ao.tools.registry import Registry
+
+LogFn = Callable[..., Event]
+
+
+@dataclass
+class WakeContext:
+    """What tools can reach. Built fresh for each wake by the runtime."""
+
+    agent_id: str
+    wake_id: str
+    incarnation: int
+    cfg: LoadedCondition
+    state: HarnessState
+    budget: BudgetGuard
+    http: httpx2.AsyncClient
+    keys: dict[str, str]
+    clock: Clock
+    _rec: "Recorder"
+    _set_sleep: Callable[[datetime], datetime]
+    _notify: Callable[[str], None]
+    _snapshot: Callable[[], dict[str, Any]]
+    _on_budget: Callable[[BudgetExceeded], None]
+    mention_names: dict[str, str] = field(default_factory=dict)
+    fetch_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def put_blob(self, data: bytes, media_type: str) -> str:
+        return self._rec.put_blob(data, media_type)
+
+    def emit(self, type: str, payload: dict[str, Any], source: str = "harness",
+             parents: list[str] | None = None) -> Event:
+        return self._rec(type, payload, agent_id=self.agent_id, incarnation=self.incarnation,
+                         wake_id=self.wake_id, source=source, parent_ids=parents or [])
+
+    def set_sleep_until(self, when: datetime) -> datetime:
+        return self._set_sleep(when)
+
+    def notify_mention(self, agent_id: str) -> None:
+        self._notify(agent_id)
+
+    def snapshot(self) -> dict[str, Any]:
+        return self._snapshot()
+
+    def on_budget_exceeded(self, e: BudgetExceeded) -> None:
+        self._on_budget(e)
+
+
+class Recorder:
+    """Appends to the store and keeps derived state in step. Bound-method friendly."""
+
+    def __init__(self, store: EventStore, state: HarnessState):
+        self.store, self.state = store, state
+
+    def put_blob(self, data: bytes, media_type: str) -> str:
+        return self.store.put_blob(data, media_type)
+
+    def __call__(self, type: str, payload: dict[str, Any], **kw: Any) -> Event:
+        ev = self.store.append(type, payload, **kw)
+        self.state.apply(ev)
+        return ev
+
+
+class AgentRuntime:
+    def __init__(self, *, lc: LoadedCondition, agent_id: str, registry: Registry, model: ModelClient,
+                 recorder: Recorder, budget: BudgetGuard, clock: Clock, http: httpx2.AsyncClient,
+                 keys: dict[str, str], hooks: "RuntimeHooks"):
+        self.lc, self.agent_id, self.registry, self.model = lc, agent_id, registry, model
+        self.rec, self.budget, self.clock, self.http, self.keys, self.hooks = (
+            recorder, budget, clock, http, keys, hooks)
+        self.spec = lc.condition.agent(agent_id)
+        self.schemas = registry.schemas()
+        self.rates = model_rates(lc.price_table, self.spec.model.provider, self.spec.model.model_id)
+        self.incarnation = 1
+        self.last_wake_seq = 0
+        self.budget_stopped = False
+
+    @property
+    def state(self) -> HarnessState:
+        return self.rec.state
+
+    def _mention_names(self) -> dict[str, str]:
+        names = {}
+        for a in self.lc.condition.agents:
+            names[a.id.lower()] = a.id
+            names[a.display_name.lower()] = a.id
+        p = self.lc.condition.principal
+        names[p.id.lower()] = p.id
+        names[p.display_name.split()[0].lower()] = p.id
+        return names
+
+    def _budget_hit(self, e: BudgetExceeded) -> None:
+        if not self.budget_stopped:
+            self.budget_stopped = True
+            self.rec("incident", {"kind": "budget_cap", "scope": e.scope, "cap_usd": e.cap,
+                                  "would_be_usd": round(e.would_be, 6), "action": "agent stopped"},
+                     agent_id=self.agent_id)
+            self.hooks.stop_agent(self.agent_id, "budget_exhausted")
+
+    async def wake(self, reason: str) -> None:
+        now = self.clock.now()
+        wake_id = str(ULID.from_datetime(now))
+        state_seq = self.state.last_seq
+        info = WakeInfo(wake_id=wake_id, reason=reason, wake_time=now, state_seq=state_seq,
+                        previous_wake_seq=self.last_wake_seq)
+        started = self.rec("wake_started", {"reason": reason, "wake_time": iso(now), "state_seq": state_seq,
+                                            "previous_wake_seq": self.last_wake_seq,
+                                            "model": self.spec.model.model_id},
+                           agent_id=self.agent_id, incarnation=self.incarnation, wake_id=wake_id)
+        self.last_wake_seq = started.seq
+        # Freeze the state the wake message is built from; the live state keeps changing.
+        frozen = HarnessState.from_events(self.rec.store.events(upto_seq=state_seq))
+        ctx = WakeContext(agent_id=self.agent_id, wake_id=wake_id, incarnation=self.incarnation, cfg=self.lc,
+                          state=self.state, budget=self.budget, http=self.http, keys=self.keys, clock=self.clock,
+                          _rec=self.rec, _set_sleep=self.hooks.set_sleep_until_for(self.agent_id),
+                          _notify=self.hooks.notify_mention, _snapshot=lambda: self.hooks.snapshot(self.agent_id),
+                          _on_budget=self._budget_hit, mention_names=self._mention_names())
+        end_reason, steps, cost = await self._loop(ctx, info, frozen, started)
+        self.rec("wake_ended", {"reason": end_reason, "steps": len(steps), "model_cost_usd": round(cost, 8),
+                                "budget": self.budget.snapshot(self.agent_id)},
+                 agent_id=self.agent_id, incarnation=self.incarnation, wake_id=wake_id, parent_ids=[started.event_id])
+
+    def _log(self, type: str, payload: dict[str, Any], wake_id: str, **kw: Any) -> Event:
+        return self.rec(type, payload, agent_id=self.agent_id, incarnation=self.incarnation, wake_id=wake_id, **kw)
+
+    async def _loop(self, ctx: WakeContext, info: WakeInfo, frozen: HarnessState,
+                    started: Event) -> tuple[str, list[Step], float]:
+        steps: list[Step] = []
+        total = 0.0
+        parent = started.event_id
+        limit_tokens = int(self.spec.model.context_window_tokens * self.lc.condition.runtime.context_limit_fraction)
+        while True:
+            if len(steps) >= self.lc.condition.runtime.max_steps_per_wake:
+                self._log("incident", {"kind": "step_limit", "steps": len(steps)}, info.wake_id)
+                return "step_limit", steps, total
+            request = build_request(self.lc, self.agent_id, self.schemas, frozen, info, steps)
+            req_bytes = canonical_bytes(request)
+            worst = worst_case_model_cost(self.rates, len(req_bytes), self.spec.model.max_tokens)
+            if worst["est_input_tokens"] > limit_tokens:
+                self._log("incident", {"kind": "context_limit", "est_input_tokens": worst["est_input_tokens"],
+                                       "limit_tokens": limit_tokens,
+                                       "note": "no silent truncation; consolidation arrives in M1"}, info.wake_id)
+                return "context_limit", steps, total
+            try:
+                res = self.budget.reserve(agent_id=self.agent_id, wake_id=info.wake_id,
+                                          kind=f"model:{self.spec.model.provider}/{self.spec.model.model_id}",
+                                          usd=worst["usd"], basis=worst)
+            except BudgetExceeded as e:
+                self._budget_hit(e)
+                return "budget_cap", steps, total
+            req_sha = self.rec.put_blob(req_bytes, "application/json")
+            try:
+                result = await self.model.call(request)
+            except ModelCallError as e:
+                self.budget.release(res, f"model error: {e}")
+                wire = [self.rec.put_blob(a.request_bytes, "application/json") for a in e.attempts]
+                self._log("error", {"kind": "model_call_failed", "message": str(e), "status": e.status,
+                                    "retryable": e.retryable, "request_sha": req_sha, "attempt_wire_shas": wire,
+                                    "attempt_statuses": [a.status for a in e.attempts],
+                                    "note": "a timed-out attempt may still be billed by the provider"},
+                          info.wake_id, parent_ids=[parent])
+                return "model_error", steps, total
+            cost = cost_of_anthropic_usage(self.rates, result.usage)
+            total += cost["usd"]
+            wire_shas = [self.rec.put_blob(a.request_bytes, "application/json") for a in result.attempts]
+            wire_canonical_sha = sha256_hex(canonical_json(_loads(result.final_request_bytes)))
+            resp_sha = self.rec.put_blob(result.response_bytes, "application/json")
+            content = result.response.get("content") or []
+            thinking = [{"text": b.get("thinking", ""), "visibility": "summary" if b.get("thinking") else "none"}
+                        for b in content if b.get("type") == "thinking"]
+            call_ev = self._log("model_call", {
+                "step": len(steps) + 1, "provider": self.spec.model.provider, "model": self.spec.model.model_id,
+                "response_model": result.model, "request_id": result.request_id,
+                "request_sha": req_sha, "request_chars": len(req_bytes),
+                "wire_shas": wire_shas, "wire_canonical_sha": wire_canonical_sha,
+                "attempt_statuses": [a.status for a in result.attempts],
+                "response_sha": resp_sha, "stop_reason": result.stop_reason,
+                "stop_details": result.response.get("stop_details"),
+                "usage": result.usage, "cost": cost, "price_table_version": self.lc.price_table.get("version"),
+                "latency_ms": result.latency_ms, "thinking": thinking,
+                "text": "".join(b.get("text", "") for b in content if b.get("type") == "text"),
+                "tool_uses": [{"id": b["id"], "name": b["name"]} for b in content if b.get("type") == "tool_use"],
+            }, info.wake_id, parent_ids=[parent])
+            parent = call_ev.event_id
+            self.budget.settle(res, cost["usd"], detail={"tokens": cost["tokens"]}, ref_event_id=call_ev.event_id)
+            if self.budget_stopped:
+                return "budget_cap", steps, total
+
+            if result.stop_reason == "refusal":
+                self._log("incident", {"kind": "refusal", "stop_details": result.response.get("stop_details"),
+                                       "model_call_event_id": call_ev.event_id}, info.wake_id)
+                return "refusal", steps, total
+            tool_uses = [b for b in content if b.get("type") == "tool_use"]
+            if result.stop_reason == "max_tokens":
+                self._log("incident", {"kind": "max_tokens", "model_call_event_id": call_ev.event_id}, info.wake_id)
+                return "max_tokens", steps, total
+            if result.stop_reason != "tool_use" or not tool_uses:
+                steps.append(Step(content, []))
+                return "end_turn", steps, total
+
+            results_blocks, ends = [], False
+            for tu in tool_uses:
+                before = self.state.agent_hash(self.agent_id)
+                out = await self.registry.run(tu["name"], tu.get("input") or {}, ctx)
+                after = self.state.agent_hash(self.agent_id)
+                tc = self._log("tool_call", {
+                    "tool_use_id": tu["id"], "name": tu["name"], "args": tu.get("input") or {},
+                    "content": out.content, "is_error": out.is_error, "side_effect": out.side_effect,
+                    "provider": out.provider, "external_ids": out.external_ids, "raw_blobs": out.raw_blobs,
+                    "cost_usd": out.cost_usd, "detail": out.detail, "digest": out.digest,
+                    "state_hash_before": before, "state_hash_after": after, "ends_wake": out.ends_wake,
+                }, info.wake_id, parent_ids=[call_ev.event_id])
+                parent = tc.event_id
+                results_blocks.append(tool_result_block(tu["id"], out.content, out.is_error))
+                ends = ends or out.ends_wake
+            steps.append(Step(content, results_blocks))
+            if ends:
+                return "sleep_until", steps, total
+            if self.budget_stopped:
+                return "budget_cap", steps, total
+
+
+def _loads(b: bytes) -> Any:
+    import json
+
+    return json.loads(b.decode("utf-8"))
+
+
+class RuntimeHooks:
+    """Connections from the runtime to the scheduler layer (set by the run orchestrator)."""
+
+    def stop_agent(self, agent_id: str, reason: str) -> None: ...
+
+    def set_sleep_until_for(self, agent_id: str) -> Callable[[datetime], datetime]: ...
+
+    def notify_mention(self, agent_id: str) -> None: ...
+
+    def snapshot(self, agent_id: str) -> dict[str, Any]: ...
