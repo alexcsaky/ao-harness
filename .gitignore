@@ -1,0 +1,13 @@
+# secrets
+.env
+.env.*
+!.env.example
+# run data (contains full transcripts and personal data)
+runs/
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
