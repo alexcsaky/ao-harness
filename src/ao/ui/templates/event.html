@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Event {{ ev.seq }} · {{ run_id }}{% endblock %}
+{% block nav %}<a href="/runs/{{ run_id }}">Back to run</a>{% if ev.wake_id %}<a href="/runs/{{ run_id }}/events?wake={{ ev.wake_id }}">This wake</a>{% endif %}
+<a href="/runs/{{ run_id }}/events/{{ ev.seq - 1 }}">← prev</a><a href="/runs/{{ run_id }}/events/{{ ev.seq + 1 }}">next →</a>{% endblock %}
+{% block body %}
+<h1>Event {{ ev.seq }}: {{ ev.type }}</h1>
+<div class="scroll"><table>
+<tr><th>Event id</th><td><code>{{ ev.event_id }}</code></td></tr>
+<tr><th>Agent / incarnation</th><td>{{ ev.agent_id or '—' }} / {{ ev.incarnation or '—' }}</td></tr>
+<tr><th>Wake</th><td><code>{{ ev.wake_id or '—' }}</code></td></tr>
+<tr><th>Wall time (UTC)</th><td>{{ ev.wall_ts }}</td></tr>
+<tr><th>Business time</th><td>{{ ev.business_ts }}</td></tr>
+<tr><th>Source</th><td>{{ ev.source }}</td></tr>
+<tr><th>Parents</th><td>{% for p in ev.parent_ids %}<code>{{ p }}</code> {% endfor %}</td></tr>
+<tr><th>Hash</th><td><code>{{ ev.hash }}</code><br><span class="muted">prev <code>{{ ev.prev_hash }}</code></span></td></tr>
+</table></div>
+
+{% if ev.type == 'model_call' %}
+<h2>Response</h2>
+{% for b in resp.content %}
+  {% if b.type == 'thinking' %}<p class="muted">Thinking (visibility: {{ 'summary' if b.thinking else 'none' }})</p>{% if b.thinking %}<pre>{{ b.thinking }}</pre>{% endif %}
+  {% elif b.type == 'text' %}<pre>{{ b.text }}</pre>
+  {% elif b.type == 'tool_use' %}<p>Tool call <code>{{ b.name }}</code></p><pre>{{ b.input|pretty }}</pre>
+  {% endif %}
+{% endfor %}
+<h2>Usage and cost</h2>
+<pre>{{ {'usage': ev.payload.usage, 'cost': ev.payload.cost, 'request_id': ev.payload.request_id, 'latency_ms': ev.payload.latency_ms}|pretty }}</pre>
+<h2>Request as sent ({{ req.messages|length }} messages)</h2>
+<p class="muted">System prompt and tools are identical for every call of this agent; see the manifest hashes.</p>
+{% for msg in req.messages %}
+<p><strong>{{ msg.role }}</strong></p>
+{% for b in msg.content %}
+  {% if b.type == 'text' %}<pre>{{ b.text }}</pre>
+  {% elif b.type == 'tool_result' %}<p class="muted">tool_result for {{ b.tool_use_id }}{{ ' (error)' if b.is_error }}</p><pre>{{ b.content }}</pre>
+  {% elif b.type == 'tool_use' %}<p class="muted">tool_use {{ b.name }}</p><pre>{{ b.input|pretty }}</pre>
+  {% elif b.type == 'thinking' %}<p class="muted">thinking block (passed back unchanged)</p>
+  {% endif %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+
+<h2>Payload</h2>
+<pre>{{ ev.payload|pretty }}</pre>
+{% endblock %}

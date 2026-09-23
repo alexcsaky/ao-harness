@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}AO harness{% endblock %}</title>
+<style>
+:root { --bg:#fbfaf7; --fg:#1d1d1b; --muted:#6b6a64; --line:#e3e0d8; --card:#ffffff; --accent:#2f5d8a;
+        --ok:#2e7d4f; --warn:#a86a00; --bad:#b3261e; --code:#f3f1ec; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#161614; --fg:#e8e6e0; --muted:#9a978e; --line:#2e2d29; --card:#1f1e1b; --accent:#8db4dc;
+          --ok:#6cc58f; --warn:#e0a53a; --bad:#ef7a72; --code:#262521; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, "Segoe UI", sans-serif; }
+header { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+header a.brand { font-weight:600; color:var(--fg); text-decoration:none; }
+header .ro { color:var(--muted); font-size:13px; }
+main { padding:16px; max-width:1200px; margin:0 auto; }
+a { color:var(--accent); }
+h1 { font-size:20px; margin:0 0 12px; } h2 { font-size:16px; margin:24px 0 8px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; }
+.label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+.big { font-size:22px; font-variant-numeric:tabular-nums; }
+table { width:100%; border-collapse:collapse; font-size:14px; }
+th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--muted); font-weight:500; }
+td.num { font-variant-numeric:tabular-nums; text-align:right; }
+.scroll { overflow-x:auto; }
+pre, code { background:var(--code); border-radius:6px; font:13px/1.45 ui-monospace, Consolas, monospace; }
+pre { padding:10px; overflow-x:auto; white-space:pre-wrap; word-break:break-word; }
+.ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+.msg { border-left:3px solid var(--line); padding:4px 10px; margin:8px 0; }
+.msg.principal { border-color:var(--accent); }
+.bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; }
+.bar > span { display:block; height:100%; background:var(--accent); }
+form.filters { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+select, input, button { font:inherit; padding:4px 6px; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:4px; }
+</style>
+</head>
+<body>
+<header><a class="brand" href="/">AO harness</a><span class="ro">read-only operator view</span>{% block nav %}{% endblock %}</header>
+<main>{% block body %}{% endblock %}</main>
+</body>
+</html>

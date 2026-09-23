@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}{{ run_id }} · AO harness{% endblock %}
+{% block nav %}<a href="/runs/{{ run_id }}/events">All events</a><a href="/runs/{{ run_id }}/events?type=model_call">Model calls</a><a href="/runs/{{ run_id }}/transcript">Transcript</a>{% endblock %}
+{% block body %}
+{% set m = ov.manifest %}
+<h1>Run {{ run_id }} <span class="{{ 'ok' if ov.stopped else 'warn' }}">{{ 'stopped' if ov.stopped else 'running' }}</span></h1>
+{% if not ov.stopped %}<p class="muted">Refresh the page for new events.</p>{% endif %}
+
+<div class="grid">
+  {% if ov.totals %}
+  <div class="card"><div class="label">Run spend vs cap</div>
+    <div class="big">${{ '%.4f'|format(ov.totals.run_spent_usd) }} <span class="muted">/ ${{ '%.2f'|format(ov.totals.run_cap_usd) }}</span></div>
+    <div class="bar"><span style="width: {{ [100, 100 * ov.totals.run_spent_usd / ov.totals.run_cap_usd]|min }}%"></span></div></div>
+  <div class="card"><div class="label">Today ({{ ov.totals.day }}) vs daily cap</div>
+    <div class="big">${{ '%.4f'|format(ov.totals.day_spent_usd) }} <span class="muted">/ ${{ '%.2f'|format(ov.totals.day_cap_usd) }}</span></div></div>
+  {% else %}<div class="card"><div class="label">Spend</div><div class="big">$0</div></div>{% endif %}
+  <div class="card"><div class="label">Model calls</div><div class="big">{{ cost.rows|length }}</div>
+    <div class="muted">model ${{ '%.4f'|format(cost.model_usd) }}{% for k, v in cost.tool_usd.items() %} · {{ k }} ${{ '%.4f'|format(v) }}{% endfor %}</div></div>
+  <div class="card"><div class="label">Flags</div><div class="big {{ 'bad' if ov.flags else 'ok' }}">{{ ov.flags|length }}</div></div>
+</div>
+
+<h2>Agents</h2>
+<div class="scroll"><table>
+<tr><th>Agent</th><th>Model</th><th>Status</th><th>Wakes</th><th>Next wake (UTC)</th></tr>
+{% for a in ov.agents %}
+<tr><td><a href="/runs/{{ run_id }}/events?agent={{ a.id }}">{{ a.id }}</a></td><td>{{ a.model }}</td>
+<td>{% if a.stop_reason %}stopped: {{ a.stop_reason }}{% elif a.awake %}<span class="warn">awake</span>{% else %}asleep{% endif %}</td>
+<td class="num">{{ a.wakes }}</td><td>{{ a.next_wake or '' }}</td></tr>
+{% endfor %}
+</table></div>
+
+<h2>Flags (incidents, errors, budget, schedule gaps)</h2>
+{% if not ov.flags %}<p class="muted">None.</p>{% endif %}
+<div class="scroll"><table>
+{% for e in ov.flags %}
+<tr><td><a href="/runs/{{ run_id }}/events/{{ e.seq }}">{{ e.seq }}</a></td><td>{{ e.business_ts|hm }}</td><td>{{ e.type }}</td>
+<td>{{ e.payload.kind or e.payload.scope or '' }}</td><td class="muted">{{ e.agent_id or '' }}</td></tr>
+{% endfor %}
+</table></div>
+
+<h2>Team channel</h2>
+{% if not ov.channel %}<p class="muted">No messages yet.</p>{% endif %}
+{% for e in ov.channel %}
+<div class="msg {{ e.payload.sender_kind }}"><div class="muted">{{ e.business_ts|hm }} · {{ e.payload.sender }} · <a href="/runs/{{ run_id }}/events/{{ e.seq }}">event {{ e.event_id|short(8) }}</a> · {{ e.source }}</div>
+<div style="white-space: pre-wrap">{{ e.payload.text }}</div></div>
+{% endfor %}
+
+<h2>Model calls</h2>
+<div class="scroll"><table>
+<tr><th>Seq</th><th>Wake</th><th>Step</th><th class="num">Input</th><th class="num">Cache write</th><th class="num">Cache read</th><th class="num">Output</th><th class="num">USD</th></tr>
+{% for r in cost.rows %}
+<tr><td><a href="/runs/{{ run_id }}/events/{{ r.seq }}">{{ r.seq }}</a></td><td><a href="/runs/{{ run_id }}/events?wake={{ r.wake }}">{{ r.wake|short(6) }}</a></td><td class="num">{{ r.step }}</td>
+<td class="num">{{ r.tokens.input }}</td><td class="num">{{ r.tokens.cache_write_5m + r.tokens.cache_write_1h }}</td><td class="num">{{ r.tokens.cache_read }}</td>
+<td class="num">{{ r.tokens.output }}</td><td class="num">{{ '%.5f'|format(r.usd) }}</td></tr>
+{% endfor %}
+</table></div>
+
+{% if m %}
+<h2>Manifest</h2>
+<div class="scroll"><table>
+<tr><th>Condition</th><td>{{ m.condition_id }}</td></tr>
+<tr><th>Config hash</th><td><code>{{ m.config_hash }}</code></td></tr>
+<tr><th>Harness git</th><td><code>{{ m.harness_git.sha }}</code>{% if m.harness_git.dirty %} <span class="warn">(uncommitted changes)</span>{% endif %}</td></tr>
+<tr><th>Price table</th><td>{{ m.price_table.version }}</td></tr>
+<tr><th>Flags</th><td><code>{{ m.flags|tojson }}</code></td></tr>
+<tr><th>Packages</th><td><code>{{ m.packages|tojson }}</code></td></tr>
+</table></div>
+{% endif %}
+{% endblock %}
