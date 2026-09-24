@@ -8,6 +8,7 @@ It records every request so tests can check what the harness sent (and that the 
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
@@ -85,6 +86,9 @@ class FakeAgentMail:
         rest = parts[4:]
         if req.method == "POST":
             key = req.headers.get("idempotency-key")
+            if key is not None and not re.fullmatch(r"[A-Za-z0-9._~-]+", key):  # the real API's rule (seen live)
+                return httpx2.Response(400, json={"name": "ValidationError", "message": "Idempotency-Key must contain "
+                                                  "only the following characters: A-Z a-z 0-9 - . _ ~"})
             if key and key in self.idem:
                 return httpx2.Response(200, json=self.idem[key])
             if self.fail_next_send:

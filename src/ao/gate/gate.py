@@ -319,7 +319,7 @@ class Gate:
         refs = tuple(thread.get("references", [])) if thread else ()
         last = thread.get("last_message_id") if thread else None
         return OutgoingEmail(
-            action_id=action_id, idempotency_key=f"{run_id}:{action_id}", message_id=message_id_for(run_id, action_id),
+            action_id=action_id, idempotency_key=f"{run_id}.{action_id}", message_id=message_id_for(run_id, action_id),
             from_name=self.email_cfg.from_name if self.email_cfg else "Operon", to_email=contact["email"],
             to_name=contact["name"], subject=ex["subject"],
             text=with_footer(ex["body"], self.email_cfg.footer if self.email_cfg else None),

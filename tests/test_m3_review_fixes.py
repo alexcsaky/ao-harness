@@ -16,7 +16,7 @@ from tests.test_inbound import LC
 
 
 def msg(**kw):
-    base = dict(action_id="A1", idempotency_key="r:A1", message_id="<A1.r@ao-harness>", from_name="Operon",
+    base = dict(action_id="A1", idempotency_key="r.A1", message_id="<A1.r@ao-harness>", from_name="Operon",
                 to_email="eve@evil.example", to_name='Eve <other@corp.example>, Dana', subject="Hi",
                 text=with_footer("Hello.", "Reply STOP."), harness_thread_id="TH1")
     return OutgoingEmail(**(base | kw))

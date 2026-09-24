@@ -136,6 +136,9 @@ def _fetched(m: dict[str, Any], raw: bytes | None) -> FetchedEmail:
         to=[address_of(t) for t in (m.get("to") or [])], subject=m.get("subject") or "",
         text=m.get("text") or m.get("extracted_text") or html_to_text(m.get("html") or m.get("extracted_html") or ""),
         cc=[address_of(t) for t in (m.get("cc") or []) + (m.get("bcc") or [])],
-        message_id=headers.get("message-id"), in_reply_to=m.get("in_reply_to"), references=list(m.get("references") or []),
+        # Live (24 Sep): AgentMail's message_id is the RFC Message-ID itself ("<...@email.amazonses.com>") and
+        # the headers map holds only custom headers. Replies must thread on it.
+        message_id=headers.get("message-id") or (m["message_id"] if str(m.get("message_id", "")).startswith("<") else None),
+        in_reply_to=m.get("in_reply_to"), references=list(m.get("references") or []),
         raw=raw, received_at=m.get("timestamp"), from_name=name_of(m.get("from")),
         attachments=[a.get("filename") or "" for a in (m.get("attachments") or [])])

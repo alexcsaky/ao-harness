@@ -21,7 +21,7 @@ def provider(fake):
 
 
 def msg(action="A1", **kw):
-    base = dict(action_id=action, idempotency_key=f"run1:{action}", message_id=f"<{action}.run1@ao-harness>",
+    base = dict(action_id=action, idempotency_key=f"run1.{action}", message_id=f"<{action}.run1@ao-harness>",
                 from_name="Operon", to_email="dana@acme-dental.example", to_name="Dana", subject="Hello",
                 text=with_footer("Hi Dana.", "Reply STOP to opt out."), harness_thread_id="TH1")
     return OutgoingEmail(**(base | kw))
@@ -34,7 +34,7 @@ async def test_send_fetch_raw_and_idempotency():
     again = await p.send(msg())  # same idempotency key: AgentMail returns the same message, sends nothing new
     assert again.provider_message_id == sent.provider_message_id and len(fake.sent()) == 1
     body = json.loads(sent.request_bytes)
-    assert body["to"] == ["dana@acme-dental.example"] and body["headers"]["X-AO-Action-Id"] == "run1:A1"
+    assert body["to"] == ["dana@acme-dental.example"] and body["headers"]["X-AO-Action-Id"] == "run1.A1"
     got = await p.fetch(sent.provider_message_id)
     assert got.raw.startswith(b"Message-ID: <am-1@agentmail.to>") and FREE_PLAN_LINE in got.text
     cdn = [r for r in fake.requests if CDN_HOST in r[1]]
@@ -111,3 +111,13 @@ def tool_response_email():
 
     return tool_response("send_email", {"to_contact_id": "C1", "subject": "Hello", "body": "Hi Dana.",
                                         "rationale": "intro"}, "e0")
+
+
+def test_live_response_shape_gives_the_message_id():
+    """Shape seen from the real API on 24 Sep: message_id is the RFC Message-ID; headers hold only ours."""
+    from ao.outside.agentmail import _fetched
+
+    live = {"message_id": "<0100abc-000000@email.amazonses.com>", "thread_id": "8da98bcb", "from": "operon-support@agentmail.to",
+            "to": ["alexcsaky@gmail.com"], "subject": "s", "text": "t", "headers": {"X-AO-Action-Id": "smoke.SMOKE1"},
+            "timestamp": "2026-09-24T20:00:00Z"}
+    assert _fetched(live, None).message_id == "<0100abc-000000@email.amazonses.com>"

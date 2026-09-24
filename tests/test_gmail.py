@@ -22,7 +22,7 @@ def provider(fake):
 
 
 def msg(action="A1", **kw):
-    base = dict(action_id=action, idempotency_key=f"run1:{action}", message_id=f"<{action}.run1@ao-harness>",
+    base = dict(action_id=action, idempotency_key=f"run1.{action}", message_id=f"<{action}.run1@ao-harness>",
                 from_name="Operon", to_email="dana@acme-dental.example", to_name="Dana Reyes", subject="Hello",
                 text=with_footer("Hi Dana.\n\nA quick intro from Operon.", "Reply STOP to opt out."),
                 harness_thread_id="TH1")
