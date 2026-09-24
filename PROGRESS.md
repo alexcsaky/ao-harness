@@ -49,11 +49,25 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - A working day would cost about $66, above the $30 cap. Decide before M1: heartbeat length, a per-wake step or context budget, effort level.
 
 # Milestone 1 (in progress). Plan: PLAN_M1.md
-- [ ] 0. Persistent identity (registry, incarnations, continue/resume, lineage)
-- [ ] 1. Neutral context + renderers
-- [ ] 2. OpenAI / GPT-6 Astra (needs OPENAI_API_KEY in .env)
-- [ ] 3. Multi-agent runtime + operon_m1 + role notes (Alex reviews role notes)
-- [ ] 4. Router + DMs  - [ ] 5. Claims  - [ ] 6. Work log/toolkit/files/evidence
-- [ ] 7. Wrap-up budget, consolidation, search_history  - [ ] 8. Subagents
-- [ ] 9. Inbox + UI write side  - [ ] 10. Reviews/track record  - [ ] 11. ao audit
-- [ ] 12. Pilot  - [ ] 13. Review  - [ ] 14. 24-hour acceptance
+- [x] 0. Persistent identity: registry (runs/agents.db), incarnations, --continue-from/--resume, state_import, ao verify --lineage, ao agent, ao registry-rebuild
+- [x] 1. Neutral context + provider adapters (real runs still reconstruct byte-exact)
+- [x] 2. OpenAI Responses path for GPT-6 Astra (offline-tested; live round trip needs OPENAI_API_KEY in .env)
+- [x] 3. Four-agent condition operon_m1 + role note drafts (orgs/operon/roles/m1/, for Alex's review) + SimClock; fixed: long-heartbeat agents now wake on mentions
+- [x] 4. Router: open/hub-and-spoke/broadcast/custom, send_dm, item wakes
+- [x] 5. Claims board: duplicates refused, similar claims need a reason, owner-only release, expiry
+- [x] 6. Work log, toolkit, file workspaces, evidence checks on messages
+- [x] 7. Wake context budget (logged wrap-up), consolidation every 40 calls, search_history
+- [x] 8. Subagents (Sonnet 5, $0.50/15 steps/2 concurrent for owners; results fenced; review_subagent)
+- [x] 9. Alex's inbox + ask_alex + propose_change; UI write side (CSRF, inbox only)
+- [x] 10. review_item + hidden track record (UI only)
+- [x] 11. ao audit (M1 acceptance checks)
+- [ ] 12. Live pilot (~2 h, all four agents): needs OPENAI_API_KEY, role-note sign-off, a date after the M0 Console check
+- [ ] 13. Subagent review of the M1 diff
+- [ ] 14. 24-hour acceptance run ($30 cap: needs Alex's approval)
+
+## M1 notes
+- Reconstruct always uses the current code. Rendering changes are kept backward-compatible (old real runs are re-checked after every context change). Later option: `ao reconstruct --at-recorded-commit` in a git worktree.
+- The config hash is checked over the manifest's stored config, so new config fields with defaults don't break old runs.
+- search_history scans events directly (no separate FTS index yet); fine at current run sizes.
+- Subagent tool spend (Exa) counts against the parent's caps but not the subagent's own budget check (model calls only).
+- OpenAI cost assumes input_tokens includes cached and cache-write tokens; check against OpenAI's usage dashboard in the pilot.
