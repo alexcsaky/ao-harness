@@ -30,13 +30,20 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, build_codex: bool 
     results.append(("Docker is running", problem is None, problem or "ok"))
     if problem:
         return _report(results, say)
-    for image in (cfg.proxy_image, cfg.job_image, cfg.browser_image):
+    for image in (cfg.proxy_image, cfg.job_image):
         present = backend.image_digest(image) is not None
         if not present and pull:
             say(f"pulling {image} ...")
             backend.client.images.pull(image)
             present = backend.image_digest(image) is not None
         results.append((f"image {image}", present, backend.image_digest(image) or "missing"))
+    dockerfiles = Path(__file__).resolve().parents[3] / "docker"
+    if backend.image_digest(cfg.browser_image) is None and not _local_image(backend, cfg.browser_image):
+        say(f"building {cfg.browser_image} from browser.Dockerfile (Playwright image + the pinned Python package) ...")
+        backend.client.images.build(path=str(dockerfiles), dockerfile="browser.Dockerfile", tag=cfg.browser_image, rm=True)
+    out = backend.client.containers.run(cfg.browser_image, ["python", "-c", "import playwright, importlib.metadata as m;"
+                                        "print('playwright', m.version('playwright'))"], remove=True).decode().strip()
+    results.append((f"image {cfg.browser_image}", out.startswith("playwright 1.63"), out[:80]))
     if build_codex:
         dockerfile = Path(__file__).resolve().parents[3] / "docker" / "codex.Dockerfile"
         say(f"building {cfg.codex_image} from {dockerfile.name} (downloads Node and the pinned Codex CLI) ...")
@@ -66,8 +73,10 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, build_codex: bool 
         results.append(("a direct connection (no proxy) is impossible", direct.exit_code != 0,
                         (direct.stderr.strip().splitlines() or ["blocked"])[-1][:200]))
         env = backend.exec(cid, ["env"], timeout=10)
-        leaked = [ln.split("=", 1)[0] for ln in env.stdout.splitlines() if "KEY" in ln.split("=", 1)[0].upper()
-                  or "TOKEN" in ln.split("=", 1)[0].upper()]
+        public = {"GPG_KEY"}  # the python image's public release-signing key fingerprint, not a secret
+        names = [ln.split("=", 1)[0] for ln in env.stdout.splitlines()]
+        leaked = [n for n in names if n not in public and ("KEY" in n.upper() or "TOKEN" in n.upper()
+                                                           or "SECRET" in n.upper())]
         results.append(("no API keys inside the job container", not leaked, ", ".join(leaked) or "none"))
         bws = run_dir / "browser"
         bws.mkdir()
@@ -94,6 +103,15 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, build_codex: bool 
     finally:
         backend.stop_run(run_id)
     return _report(results, say)
+
+
+def _local_image(backend: DockerBackend, image: str) -> bool:
+    """Locally built images have no registry digest; check they exist at all."""
+    try:
+        backend.client.images.get(image)
+        return True
+    except Exception:
+        return False
 
 
 def _report(results: list[tuple[str, bool, str]], say) -> bool:

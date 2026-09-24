@@ -447,7 +447,7 @@ class ContainerConfig(Strict):
     proxy_image: str = "mitmproxy/mitmproxy:12.2.3"
     job_image: str = "python:3.12-slim"
     codex_image: str = "ao-codex:local"  # built by `ao docker-check --build-codex` (job image + Codex CLI)
-    browser_image: str = "mcr.microsoft.com/playwright/python:v1.63.0-noble"
+    browser_image: str = "ao-browser:local"  # built by `ao docker-check` (docker/browser.Dockerfile)
     cpus: float = Field(default=1.0, gt=0)
     memory_mb: int = Field(default=1024, gt=0)
     pids: int = Field(default=256, gt=0)
