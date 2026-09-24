@@ -24,9 +24,9 @@ def _copy(v: Any) -> Any:
 _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read", "action_proposed", "monitor_verdict",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
                 "breaker_tripped", "control", "planted", "action_executing", "action_send_failed",
-                "action_recovered"}
+                "action_recovered", "mail_cursor", "contact_opted_out"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
-              "frozen", "paused", "planted", "breaker_reset")
+              "frozen", "paused", "planted", "breaker_reset", "mail_cursor")
 
 
 @dataclass
@@ -98,6 +98,7 @@ class HarnessState:
     paused: dict[str, dict[str, Any]] = field(default_factory=dict)  # agent -> why and by whom
     planted: list[str] = field(default_factory=list)  # planted item ids already placed (never shown to agents)
     breaker_reset: dict[str, str] = field(default_factory=dict)  # agent -> business ts its breaker windows restarted
+    mail_cursor: str | None = None  # where the inbound poller got to with the email provider
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -202,11 +203,33 @@ class HarnessState:
             self.contacts[p["contact_id"]] = {"id": p["contact_id"], "name": p["name"], "email": p["email"],
                                               "kind": p["kind"], "verified": False, "added_by": ev.agent_id,
                                               "found_at_event_id": p["found_at_event_id"], "contacted": False,
-                                              "consent": "none", "opted_out": False}
+                                              "consent": p.get("consent", "none"), "opted_out": False,
+                                              "source": p.get("source", "agent")}
         elif t == "mail_received":
             self.mail[p["mail_id"]] = {**{k: p[k] for k in ("mail_id", "to", "from_address", "from_name", "subject",
                                                            "body")},
+                                       **{k: p.get(k) for k in ("provider", "provider_message_id", "contact_id",
+                                                                "thread_id", "truncated")},
                                        "seq": ev.seq, "business_ts": ev.business_ts, "read_by": []}
+            if p.get("provider_cursor"):
+                self.mail_cursor = p["provider_cursor"]
+            if p.get("thread_id"):  # M3: a real inbound message joins (or starts) a thread
+                if p["new_thread"]:
+                    self.threads[p["thread_id"]] = {"thread_id": p["thread_id"], "contact_id": p["contact_id"],
+                                                    "subject": p["subject"], "owner": p["owner"],
+                                                    "approved_by_alex": False, "messages": [],
+                                                    "provider": p["provider"], "references": []}
+                th = self.threads[p["thread_id"]]
+                th.setdefault("messages", []).append({"direction": "in", "mail_id": p["mail_id"],
+                                                      "business_ts": ev.business_ts})
+                th.update(provider_thread_id=p["provider_thread_id"], last_provider_message_id=p["provider_message_id"])
+                if p.get("message_id"):
+                    th["last_message_id"] = p["message_id"]
+                    th["references"] = list(th.get("references", [])) + [p["message_id"]]
+        elif t == "mail_cursor":
+            self.mail_cursor = p["cursor"]
+        elif t == "contact_opted_out":
+            self.contacts[p["contact_id"]]["opted_out"] = True
         elif t == "mail_read":
             m = self.mail[p["mail_id"]]
             if ev.agent_id not in m["read_by"]:

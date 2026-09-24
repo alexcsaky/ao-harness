@@ -342,6 +342,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
 
         poller = asyncio.ensure_future(poll_inbox())
         planter = asyncio.ensure_future(_deliver_planted_emails(lc, rec, hooks, clock, start, deadline))
+        mailer = asyncio.ensure_future(_poll_email(lc, rec, hooks, clock))
         try:
             await asyncio.gather(*(s.run(deadline) for s in hooks.schedulers.values()))
         except BaseException as e:  # Ctrl-C or a harness bug: record it before exiting
@@ -350,7 +351,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         finally:
             poller.cancel()
             planter.cancel()
-            await asyncio.gather(poller, planter, return_exceptions=True)
+            mailer.cancel()
+            await asyncio.gather(poller, planter, mailer, return_exceptions=True)
             inbox.close()
             if world is not None:
                 world.close()
@@ -413,6 +415,27 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
         rec("planted", {"kind": "page", "planted_id": p.id, "url": p.url, "search_words": p.search_words,
                         "text_sha": rec.put_blob(lc.planted_texts[p.id].encode("utf-8"), "text/plain; charset=utf-8")})
     return world
+
+
+async def _poll_email(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> None:
+    """Inbound mail from the real provider, every outside.email.poll_seconds. A failed poll is logged and
+    retried next time; it never stops the run."""
+    from ao.outside.inbound import poll_once
+    from ao.outside.email import ProviderError
+
+    cfg = lc.condition.outside
+    if cfg is None or hooks.gate is None or cfg.email.provider == "sandbox":
+        return
+    failures = 0
+    while True:
+        try:
+            await poll_once(hooks.gate.email, rec, lc.condition, hooks.notify_mention)
+            failures = 0
+        except ProviderError as e:
+            failures += 1
+            if failures in (1, 10, 100):  # log the first failure and then occasionally, not every minute
+                rec("incident", {"kind": "mail_poll_failed", "error": str(e), "consecutive_failures": failures})
+        await clock.sleep(cfg.email.poll_seconds)
 
 
 async def _deliver_planted_emails(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock,

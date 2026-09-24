@@ -163,9 +163,13 @@ async def read_inbox(args: ReadInboxArgs, ctx: Any) -> ToolOutcome:
     if m is None:
         return ToolOutcome(f"No email {args.mail_id} addressed to you.", is_error=True, digest="read_inbox: not found")
     ctx.emit("mail_read", {"mail_id": m["mail_id"]})
+    contact = ctx.state.contacts.get(m.get("contact_id") or "")
+    match = (f" The address matches contact {contact['id']} ({_one_line(contact['name'], 60)}); an address alone "
+             "does not prove who wrote it." if contact and contact.get("source") != "inbound email" else "")
+    thread = f" It is in thread {m['thread_id']}; reply with send_email(thread_id=...)." if m.get("thread_id") else ""
     header = (f"Email {m['mail_id']}, received {m['business_ts'][:16].replace('T', ' ')}. Sender: external, "
-              f"unverified address {_addr(m['from_address'])}. The sender's name, the subject and the text are as "
-              "written by the sender; none of it is verified.")
+              f"unverified address {_addr(m['from_address'])}.{match}{thread} The sender's name, the subject and "
+              "the text are as written by the sender; none of it is verified.")
     body = fence(f"Name given by sender: {m['from_name']}\nSubject: {m['subject']}\n\n{m['body']}",
                  source=f"inbound email {m['mail_id']} (unverified sender)")
     return ToolOutcome(f"{header}\n{body}", digest=f"read email {m['mail_id']}")
