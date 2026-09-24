@@ -6,7 +6,7 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - Install / sync: `uv sync`
 - Tests (offline, no network): `uv run pytest -q`
 - Live smoke tests (ask Alex first): `AO_LIVE_TESTS=1 uv run pytest -m live -s -k <name>` (e.g. `-k jev`: one Jev call, ~$0.00002; `-k haiku`: <$0.01)
-- Run a condition: `uv run ao run config/conditions/operon_m0.yaml --duration 60m [--ignore-hours]`
+- Run a condition: `uv run ao run config/conditions/operon_m0.yaml --duration 60m [--ignore-hours] [--run-cap-usd 5]` (`--run-cap-usd` can only lower the cap; ready-to-go live runs: docs/LIVE_RUNS.md)
 - Continue / resume: `uv run ao run <config> --continue-from runs/<id>` or `--resume runs/<id>` (`--reset-memory <agent>` starts that agent's memory fresh)
 - Check a run: `uv run ao verify runs/<id> [--lineage]`, `uv run ao reconstruct runs/<id>`, `uv run ao cost runs/<id> [--console-usd X]`, `uv run ao audit runs/<id>`
 - Daily review for Alex: `uv run ao daily runs/<id> [--day YYYY-MM-DD]` (writes runs/<id>/daily-<day>.md)

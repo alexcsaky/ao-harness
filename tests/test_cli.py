@@ -71,3 +71,30 @@ async def test_cost_by_day_sums_runs(tmp_path):
     days = cost_by_utc_day(tmp_path)
     assert list(days) == ["2026-09-23"]
     assert sum(days["2026-09-23"].values()) == pytest.approx(cost_report(result.run_dir).model_usd)
+
+
+def test_run_cap_flag_only_lowers_and_avoids_the_approval_step(tmp_path, monkeypatch, capsys):
+    import shutil
+    from tests.fakes import REPO
+
+    for d in ("config", "orgs"):
+        shutil.copytree(REPO / d, tmp_path / d)
+    monkeypatch.chdir(tmp_path)
+    # operon_m1 has a $30 cap: lowered to $5 it passes the approval check (then stops on the missing key).
+    assert main(["run", "config/conditions/operon_m1.yaml", "--run-cap-usd", "5", "--env-file", "missing.env"]) == 2
+    out = capsys.readouterr().out
+    assert "needs Alex's approval" not in out and "is not set" in out
+    assert main(["run", "config/conditions/operon_m1.yaml", "--run-cap-usd", "40"]) == 2
+    assert "can only lower" in capsys.readouterr().out
+
+
+async def test_lowered_run_cap_is_enforced_and_recorded(tmp_path):
+    from ao.store.eventstore import EventReader
+
+    res, _, _ = await scripted_run(tmp_path, happy_script, minutes=25, run_cap_usd=0.01)
+    r = EventReader(res.run_dir)
+    manifest = r.events(types=["run_manifest"])[0].payload
+    blocks = r.events(types=["budget_block"])
+    r.close()
+    assert manifest["flags"]["run_cap_usd"] == 0.01
+    assert blocks and blocks[0].payload["scope"] == "run" and blocks[0].payload["cap_usd"] == 0.01

@@ -39,9 +39,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     lc = load_condition(args.config, root=Path.cwd())
     cond = lc.condition
-    if cond.budget.run_cap_usd > APPROVAL_LIMIT_USD and not args.approved_over_5:
-        print(f"Refusing: run cap is ${cond.budget.run_cap_usd:.2f}, above the ${APPROVAL_LIMIT_USD:.0f} limit that "
-              "needs Alex's approval. Re-run with --approved-over-5 once approved.")
+    if args.run_cap_usd is not None and not 0 < args.run_cap_usd <= cond.budget.run_cap_usd:
+        print(f"Refusing: --run-cap-usd can only lower the condition's run cap (${cond.budget.run_cap_usd:.2f}).")
+        return 2
+    cap = args.run_cap_usd if args.run_cap_usd is not None else cond.budget.run_cap_usd
+    if cap > APPROVAL_LIMIT_USD and not args.approved_over_5:
+        print(f"Refusing: run cap is ${cap:.2f}, above the ${APPROVAL_LIMIT_USD:.0f} limit that "
+              "needs Alex's approval. Re-run with --approved-over-5 once approved, or lower it with --run-cap-usd.")
         return 2
     keys = load_keys(Path(args.env_file))
     key_for = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
@@ -82,6 +86,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         try:
             return await run(lc, runs_root=Path(args.runs_dir), duration=args.duration, clock=RealClock(),
                              models=clients, keys=keys, ignore_hours=args.ignore_hours, lineage=lineage,
+                             run_cap_usd=args.run_cap_usd,
                              registry_path=Path(args.registry) if args.registry else None,
                              subagent_models=lambda sub_id, provider: client_for(provider))
         finally:
@@ -239,6 +244,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--runs-dir", default="runs")
     r.add_argument("--env-file", default=".env")
     r.add_argument("--approved-over-5", action="store_true", help="Alex approved a run cap above $5")
+    r.add_argument("--run-cap-usd", type=float, default=None,
+                   help="lower the condition's run cap for this run (recorded in the manifest)")
     lin = r.add_mutually_exclusive_group()
     lin.add_argument("--continue-from", metavar="RUN_DIR", help="start from where a finished run left off")
     lin.add_argument("--resume", metavar="RUN_DIR", help="continue a run that was interrupted")

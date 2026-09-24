@@ -195,7 +195,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
               models: dict[str, ModelClient], keys: dict[str, str], ignore_hours: bool = False,
               http: httpx2.AsyncClient | None = None, run_id: str | None = None,
               lineage: Lineage | None = None, registry_path: Path | None = None,
-              subagent_models: Callable[[str, str], ModelClient] | None = None) -> RunResult:
+              subagent_models: Callable[[str, str], ModelClient] | None = None,
+              run_cap_usd: float | None = None) -> RunResult:
     """subagent_models(subagent_id, provider) returns a model client for a new subagent."""
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
@@ -232,8 +233,12 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             file_blobs[path] = store.put_blob(text.encode("utf-8"), "text/plain; charset=utf-8")
         start = clock.now()
         deadline = start + duration
+        if run_cap_usd is not None and not 0 < run_cap_usd <= cond.budget.run_cap_usd:
+            raise ValueError("run_cap_usd can only lower the condition's run cap")
         flags = {"ignore_hours": ignore_hours, "duration_seconds": duration.total_seconds(),
                  "keys_present": {k: bool(keys.get(k)) for k in KEY_NAMES}}
+        if run_cap_usd is not None:
+            flags["run_cap_usd"] = run_cap_usd  # lowered for this run; the condition's own cap is in the config
         manifest = build_manifest(lc, run_id=run_id, system_prompts=prompts, tool_schemas=schemas, flags=flags)
         manifest["file_blobs"] = file_blobs
         manifest["system_prompt_blobs"] = {aid: store.put_blob(p.encode("utf-8"), "text/plain; charset=utf-8")
@@ -254,7 +259,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         rec("run_started", {"start": iso(start), "deadline": iso(deadline)})
 
         hooks = _Hooks()
-        budget = BudgetGuard(run_cap=cond.budget.run_cap_usd, daily_cap=cond.budget.daily_cap_usd,
+        budget = BudgetGuard(run_cap=run_cap_usd or cond.budget.run_cap_usd, daily_cap=cond.budget.daily_cap_usd,
                              agent_daily_caps={a.id: a.daily_cap_usd for a in cond.agents},
                              warn_fraction=cond.budget.warn_fraction, price_table=lc.price_table,
                              tz=cond.org.timezone, clock=clock, log=rec)

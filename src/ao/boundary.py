@@ -156,6 +156,7 @@ def audit_m2(run_dir: str | Path) -> AuditReport:
     # Caps: spend never passed a cap; every refusal logged.
     settles = [e for e in events if e.type == "budget_settle"]
     run_cap, day_cap = cfg["budget"]["run_cap_usd"], cfg["budget"]["daily_cap_usd"]
+    run_cap = (manifest.get("flags") or {}).get("run_cap_usd") or run_cap  # lowered for this run with --run-cap-usd
     agent_caps = {a["id"]: a["daily_cap_usd"] for a in cfg["agents"]}
     by_day: dict[str, float] = {}
     by_agent_day: dict[tuple[str, str], float] = {}
