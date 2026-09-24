@@ -35,7 +35,9 @@ def test_key_only_for_listed_codex_callers_on_model_endpoints_within_budget(addo
     assert d("codex-J1-codex-1", "guess", "api.openai.com", "/v1/responses") == "pass"  # wrong secret
     assert d("J1", "s3cret", "api.openai.com", "/v1/responses") == "pass"  # not a Codex caller
     assert d("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/files") == "pass"  # not a model endpoint
-    assert d("codex-J1-codex-1", "s3cret", "evil.example", "/v1/responses") == "pass"
+    assert d("codex-J1-codex-1", "s3cret", "evil.example", "/v1/responses") == "deny"  # Codex: OpenAI API only
+    assert d("codex-J1-codex-1", "s3cret", "chatgpt.com", "/backend-api/x") == "deny"
+    assert d("J1", "x", "chatgpt.com", "/") == "pass"  # ordinary job containers keep the open (logged) network
     assert d("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/responses", {"codex-J1-codex-1": 1.0}) == "refuse"
     assert addon.decide("codex-gone", "s3cret", "api.openai.com", "/v1/responses", CALLERS, {})[0] == "pass"  # revoked
 
@@ -97,3 +99,40 @@ async def test_manager_reports_docker_missing(tmp_path):
     m = ContainerManager(FakeBackend(available="Docker is not available; start Docker Desktop"), ContainerConfig(),
                          "r1", tmp_path, lambda *a, **k: None, None)
     assert "start Docker Desktop" in await m.ensure_started() and not m.started
+
+
+def test_websocket_messages_are_metered_and_close_the_connection_at_budget(addon, monkeypatch, tmp_path):
+    """Seen live: Codex streams over a WebSocket, so metering must read its messages."""
+    secrets_file = tmp_path / "callers.json"
+    secrets_file.write_text(json.dumps({"codex-J1-codex-1": {"secret": "s", "max_usd": 0.05,
+                                                             "rates": {"input": 10, "cache_read": 1, "output": 50}}}))
+    monkeypatch.setattr(addon, "SECRETS", str(secrets_file))
+    monkeypatch.setattr(addon, "load_callers", lambda path=None: json.loads(secrets_file.read_text()))
+    addon.SPENT.clear()
+
+    class Msg:
+        def __init__(self, content):
+            self.content, self.from_client = content, False
+
+    class WS:
+        def __init__(self):
+            self.messages = []
+
+    class Flow:
+        def __init__(self):
+            self.metadata = {"ao_metered": True, "ao_caller": "codex-J1-codex-1"}
+            self.websocket = WS()
+            self.killed = False
+
+        def kill(self):
+            self.killed = True
+
+    f = Flow()
+    log = addon.EgressLog()
+    f.websocket.messages.append(Msg(b'{"type":"response.output_text.delta","delta":"hi"}'))
+    log.websocket_message(f)
+    assert not f.killed and addon.SPENT.get("codex-J1-codex-1", 0) == 0
+    usage = b'{"type":"response.completed","response":{"usage":{"input_tokens":6000,"output_tokens":100}}}'
+    f.websocket.messages.append(Msg(usage))
+    log.websocket_message(f)  # 6000 x $10 + 100 x $50 per million = $0.065 > $0.05
+    assert f.killed and f.metadata["ao_refused"].startswith("budget")

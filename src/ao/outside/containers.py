@@ -218,7 +218,8 @@ class ContainerManager:
         env = proxy_env(caller, password)
         if codex:  # Codex needs a key to start; the proxy replaces it with the real one on the way out
             env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = "sk-dummy-replaced-by-the-proxy"
-            env["CODEX_HOME"] = "/tmp/codex-home"  # empty: no user config, rules or history
+            env["CODEX_HOME"] = "/opt/codex-home"  # empty: no user config, rules or history (not under /tmp:
+            # Codex refuses to install its helper tools there)
             self._secrets[caller] = {"secret": password, **codex}
             self._write_secrets()
         cid = await asyncio.to_thread(self.backend.start_container, self.run_id, name, image=image,

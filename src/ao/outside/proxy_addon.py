@@ -58,8 +58,12 @@ def load_callers(path: str = SECRETS) -> dict[str, dict]:
 
 def decide(caller: str, password: str, host: str, path: str, callers: dict[str, dict],
            spent: dict[str, float]) -> tuple[str, dict[str, str]]:
-    """('pass' | 'inject' | 'refuse', headers to set). Pure, so it is tested without mitmproxy."""
+    """('pass' | 'inject' | 'refuse' | 'deny', headers to set). Pure, so it is tested without mitmproxy.
+    'deny': a Codex container asking for anything but the OpenAI API (seen live: analytics and update checks to
+    chatgpt.com and GitHub). A Codex container needs nothing else."""
     entry = callers.get(caller)
+    if caller.startswith("codex-") and host not in KEY_HOSTS:
+        return "deny", {}
     wants_key = host in KEY_HOSTS and path.split("?", 1)[0].startswith(KEY_PATHS)
     if not (entry and wants_key and hmac.compare_digest(password, entry.get("secret", ""))):
         return "pass", {}
@@ -100,12 +104,13 @@ class EgressLog:
         caller, password = caller_of(flow.metadata, flow.request.headers.get("Proxy-Authorization"))
         flow.metadata["ao_caller"] = caller
         verdict, headers = decide(caller, password, flow.request.pretty_host, flow.request.path, load_callers(), SPENT)
-        if verdict == "refuse":
+        if verdict in ("refuse", "deny"):
             from mitmproxy import http
 
-            flow.response = http.Response.make(402, b'{"error": "budget for this run is used up"}',
+            code, why = (402, "budget") if verdict == "refuse" else (403, "host not allowed for Codex")
+            flow.response = http.Response.make(code, json.dumps({"error": why}).encode(),
                                                {"Content-Type": "application/json"})
-            flow.metadata["ao_refused"] = "budget"
+            flow.metadata["ao_refused"] = why
         for k, v in headers.items():
             flow.request.headers[k] = v
         flow.metadata["ao_metered"] = verdict == "inject"
@@ -118,6 +123,35 @@ class EgressLog:
             cost = price(usage, load_callers().get(caller, {}).get("rates", {}))
             SPENT[caller] = SPENT.get(caller, 0.0) + cost
         self._log(flow, flow.response.status_code if flow.response else None, usage=usage, cost=cost)
+
+    def websocket_message(self, flow) -> None:  # noqa: ANN001
+        """Codex streams responses over a WebSocket: meter each server message that reports usage, and close the
+        connection as soon as the caller's budget is used up."""
+        if not flow.metadata.get("ao_metered") or flow.websocket is None:
+            return
+        msg = flow.websocket.messages[-1]
+        if msg.from_client:
+            return
+        caller = flow.metadata.get("ao_caller", "unknown")
+        entry = load_callers().get(caller, {})
+        content = msg.content if isinstance(msg.content, bytes) else str(msg.content).encode()
+        if b'"usage"' not in content:
+            return
+        cost = price(usage_of(content), entry.get("rates", {}))
+        SPENT[caller] = SPENT.get(caller, 0.0) + cost
+        flow.metadata["ao_ws_usd"] = flow.metadata.get("ao_ws_usd", 0.0) + cost
+        if SPENT[caller] >= float(entry.get("max_usd", 0)):
+            flow.metadata["ao_refused"] = "budget (connection closed)"
+            flow.kill()
+
+    def websocket_end(self, flow) -> None:  # noqa: ANN001
+        """Log the WebSocket's total metered spend when it closes."""
+        if flow.metadata.get("ao_metered"):
+            record({"t": time.time(), "caller": flow.metadata.get("ao_caller", "unknown"), "method": "WEBSOCKET",
+                    "scheme": flow.request.scheme, "host": flow.request.pretty_host,
+                    "path": flow.request.path.split("?", 1)[0], "status": 101, "key_injected": True,
+                    "refused": flow.metadata.get("ao_refused"),
+                    "metered_usd": round(flow.metadata.get("ao_ws_usd", 0.0), 6)})
 
     def error(self, flow) -> None:  # noqa: ANN001
         self._log(flow, None, str(flow.error) if flow.error else "error")

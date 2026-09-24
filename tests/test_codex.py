@@ -24,7 +24,7 @@ TRACE = [
 
 class CodexBackend(FakeBackend):
     def exec(self, container, command, *, timeout, workdir="/work"):
-        if command[:2] == ["codex", "exec"]:
+        if "exec" in command and "codex" in command:
             self.execs.append((container, command))
             (self.started[container]["workspace"] / "parse.py").write_text("print('ok')\n")
             return ExecResult(0, "\n".join(json.dumps(e) for e in TRACE) + "\n", "")
@@ -58,7 +58,8 @@ async def test_codex_runs_in_its_own_container_with_budget_and_trace(tmp_path):
     assert started["image"] == "ao-codex:local" and started["env"]["CODEX_API_KEY"].startswith("sk-dummy")
     assert started["env"]["HTTPS_PROXY"].startswith("http://codex-J1-codex-1:")  # holds the run's secret
     cmd = fb.execs[-1][1]
-    assert cmd[:6] == ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"]
+    i = cmd.index("exec", 4)
+    assert cmd[i - 1:i + 5] == ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"]
     assert fb.removed == [next(k for k, v in fb.started.items() if v["name"] == "J1-codex-1")]
     settle = next(e.payload for e in evs if e.type == "budget_settle" and e.payload["kind"].startswith("tool:codex"))
     # gpt-6-astra: 5000 uncached x $10 + 15000 cached x $1 + (1500 + 500) output x $50, per million.
@@ -76,19 +77,19 @@ async def test_codex_refused_over_budget(tmp_path):
     res, _, _ = await team_run(tmp_path, {"livia": script(*steps), "marcus": idle}, minutes=5, lc=lc,
                                container_backend=fb)
     tc = next(e.payload for e in events(res.run_dir) if e.type == "tool_call" and e.payload["name"] == "job_codex")
-    assert tc["is_error"] and "budget cap" in tc["content"] and not any(c[1][:2] == ["codex", "exec"] for c in fb.execs)
+    assert tc["is_error"] and "budget cap" in tc["content"] and not any("codex" in c[1] and "exec" in c[1] for c in fb.execs)
 
 
 class TimeoutBackend(CodexBackend):
     def exec(self, container, command, *, timeout, workdir="/work"):
-        if command[:2] == ["codex", "exec"]:
+        if "exec" in command and "codex" in command:
             return ExecResult(None, '{"type":"thread.started"}\n', "", timed_out=True)
         return super().exec(container, command, timeout=timeout, workdir=workdir)
 
 
 class CrashBackend(CodexBackend):
     def exec(self, container, command, *, timeout, workdir="/work"):
-        if command[:2] == ["codex", "exec"]:
+        if "exec" in command and "codex" in command:
             raise RuntimeError("docker went away")
         return super().exec(container, command, timeout=timeout, workdir=workdir)
 

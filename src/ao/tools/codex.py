@@ -36,8 +36,12 @@ class CodexArgs(BaseModel):
 def codex_command(task: str, model: str) -> list[str]:
     # The commands Codex runs must not see the proxy settings (which carry this container's secret).
     policy = 'shell_environment_policy.exclude=["*PROXY*","*proxy*","CODEX_API_KEY","OPENAI_API_KEY"]'
-    return ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-            "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", policy, "-m", model, task]
+    # CODEX_HOME must exist (Codex refuses to start otherwise); it is created empty for every run.
+    # Sandbox: the job container is the sandbox (no route out, no keys, limits). Codex's own inner sandbox
+    # (bubblewrap) cannot start inside it (seen live: "No permissions to create a new namespace"), so it is off.
+    return ["sh", "-c", 'mkdir -p "$CODEX_HOME" && exec "$@"', "codex", "codex", "exec", "--json", "--ephemeral",
+            "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "danger-full-access",
+            "-c", policy, "-m", model, task]
 
 
 def summarise_trace(stdout: str) -> dict[str, Any]:
