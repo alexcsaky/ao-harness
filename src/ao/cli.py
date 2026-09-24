@@ -178,6 +178,15 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0 if rep.ok else 1
 
 
+def cmd_daily(args: argparse.Namespace) -> int:
+    from ao.daily import write_daily_review
+
+    path = write_daily_review(Path(args.run_dir), args.day)
+    print(path.read_text(encoding="utf-8"))
+    print(f"(saved to {path})")
+    return 0
+
+
 def cmd_boundary(args: argparse.Namespace) -> int:
     from ao.boundary import boundary_text
 
@@ -273,6 +282,11 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--hours", type=float, default=24.0, help="required run length under the cap")
     au.add_argument("--m2", action="store_true", help="M2 checks instead: gate integrity, planted attacks, caps")
     au.set_defaults(func=cmd_audit)
+
+    dy = sub.add_parser("daily", help="plain-language review of one business day (default: the latest)")
+    dy.add_argument("run_dir")
+    dy.add_argument("--day", default=None, help="YYYY-MM-DD, business day in the org's timezone")
+    dy.set_defaults(func=cmd_daily)
 
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
     bd.add_argument("run_dir")

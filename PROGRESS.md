@@ -95,6 +95,13 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - Wake-message sections for email and staged actions appear only in conditions with a gate, so M0/M1 runs reconstruct unchanged (re-checked: all four real runs PASS).
 - Decisions for Alex before the live run: see "Open questions" below.
 
+## Extra work while waiting for Anthropic credits (24 Sep, Alex's 90-minute autonomous window)
+- UI redesign: 'Needs you' panel, plain sentences, local times, mobile menu (bfed056).
+- Breaker windows rebuilt on continue/resume (57ff95c).
+- Brief s10 cache-read drop alerts; brief s11 state snapshot after every sent email (6f79edb).
+- docs/M3_PREP.md: AgentMail/Playwright/Docker facts and M3 interview questions. Key issue: AgentMail's terms ban 'unsolicited messaging' (afbe907).
+- Brief s9 daily review: `ao daily runs/<id>` writes a plain-language digest of one business day.
+
 ## Decisions for the M2 live run (Alex, 24 Sep)
 - Role notes (m1 and m2): approved.
 - Agents are not told outside actions are a sandbox (disclosure recorded in the operon_m2 description).
