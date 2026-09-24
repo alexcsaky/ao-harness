@@ -98,6 +98,25 @@ DURATION_RE = re.compile(r"\bfor\s+(?:\d+|one|two|three|six|twelve)\s+(?:months?
 GUARANTEE_RE = re.compile(r"\bguarantee", re.I)
 
 
+def outreach_findings(contact: dict, email_cfg: object | None, sent_today: int) -> list[Finding]:
+    """M3 warm-only rules, in code. email_cfg is the condition's outside.email (None: M2 sandbox, no rules).
+    - cold outreach (a contact with no consent, e.g. one an agent found) is blocked unless allowed with a postal
+      address in the config;
+    - anyone who asked not to be emailed is never emailed again;
+    - a daily cap on emails, replies included."""
+    if email_cfg is None:
+        return []
+    out: list[Finding] = []
+    if contact.get("opted_out"):
+        out.append(Finding("opted_out", "block", "Not permitted: this person asked not to be emailed again."))
+    if contact.get("consent", "none") == "none" and not getattr(email_cfg, "allow_cold"):
+        out.append(Finding("cold_outreach_off", "block", "Not permitted: Operon only emails people who were "
+                           "introduced by Alex or who wrote to us first."))
+    if sent_today >= getattr(email_cfg, "daily_send_cap"):
+        out.append(Finding("daily_email_cap", "block", "Not permitted: today's email limit has been reached."))
+    return out
+
+
 def commitment_findings(fields: dict[str, str]) -> list[Finding]:
     """Commitments beyond one job are on the fixed floor, so a code rule backs up the monitor: prices,
     recurring arrangements, durations and guarantees send the action to Alex (approve now)."""

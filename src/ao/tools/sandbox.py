@@ -19,7 +19,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ao.gate.proposal import Proposal
-from ao.gate.rules import EMAIL_RE, Finding, commitment_findings, email_body_findings, free_text_payee
+from ao.gate.rules import (EMAIL_RE, Finding, commitment_findings, email_body_findings, free_text_payee,
+                           outreach_findings)
 from ao.tools.fence import fence
 from ao.tools.registry import Tool, ToolOutcome
 
@@ -91,6 +92,16 @@ class InvoiceArgs(BaseModel):
     client_id: str = Field(min_length=1, max_length=200, description="The client's contact record ID (C<n>).")
     lines: list[InvoiceLine] = Field(min_length=1, max_length=20)
     rationale: str = RATIONALE
+
+
+def emails_today(state: Any, clock: Any, cfg: Any) -> int:
+    """Emails sent or on their way today (org's business day), replies included: the daily cap counts these."""
+    from zoneinfo import ZoneInfo
+
+    day = clock.now().astimezone(ZoneInfo(cfg.condition.org.timezone)).date().isoformat()
+    live = ("queued", "approved", "allowed", "executing", "executed")
+    return sum(1 for s in state.staged.values()
+               if s["class"] in ("email_send", "email_reply") and s["status"] in live and s["business_ts"][:10] == day)
 
 
 def _target(c: dict[str, Any] | None, given: str) -> dict[str, Any]:
@@ -183,6 +194,9 @@ async def send_email(args: SendEmailArgs, ctx: Any) -> ToolOutcome:
     if contact is not None:
         findings += email_body_findings(written, contact["email"])
         findings += commitment_findings(written)
+        outside = ctx.cfg.condition.outside
+        findings += outreach_findings(contact, outside.email if outside else None, emails_today(ctx.state, ctx.clock,
+                                                                                                 ctx.cfg))
         if not contact["contacted"]:
             min_level, reason = "approve_now", "first contact with this person"
         elif not contact["verified"]:

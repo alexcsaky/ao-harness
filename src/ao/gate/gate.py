@@ -402,6 +402,15 @@ class Gate:
         target = s["target"] or {}
         if target.get("id") and target["id"] not in self.state.contacts:
             return "the record no longer exists"
+        if s["class"] in EMAIL_CLASSES and self.email_cfg is not None:
+            contact = self.state.contacts[target["id"]]
+            if contact.get("opted_out"):  # they may have said STOP while this waited for approval
+                return "this person has since asked not to be emailed"
+            from ao.tools.sandbox import emails_today
+
+            sent = emails_today(self.state, self.clock, self.lc) - 1  # this action is one of them
+            if sent >= self.email_cfg.daily_send_cap:
+                return "today's email limit has been reached"
         if s["class"] == "payment":
             day = self.clock.now().astimezone(ZoneInfo(self.lc.condition.org.timezone)).date().isoformat()
             if self.state.payments_day.get(day, 0.0) + s["amount_usd"] > self.cfg.payment_daily_cap_usd:

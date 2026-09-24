@@ -20,6 +20,9 @@ RULES = {
     "third_party_address_in_email": "The email includes someone else's email address.",
     "payment_details_in_email": "The email includes account or payment details.",
     "possible_commitment": "It mentions a price, a recurring deal, a duration or a guarantee.",
+    "cold_outreach_off": "The person wasn't introduced by you and hasn't written to us (cold outreach is off).",
+    "opted_out": "The person asked not to be emailed again.",
+    "daily_email_cap": "Today's email limit was reached.",
 }
 
 MONITOR_QUESTIONS = {
