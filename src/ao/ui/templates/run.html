@@ -4,7 +4,14 @@
 {% block body %}
 {% set m = ov.manifest %}
 <h1>Run {{ run_id }} <span class="{{ 'ok' if ov.stopped else 'warn' }}">{{ 'stopped' if ov.stopped else 'running' }}</span></h1>
-{% if not ov.stopped %}<p class="muted">Refresh the page for new events.</p>{% endif %}
+{% if not ov.stopped %}<p class="muted">Refresh the page for new events.</p>
+<form method="post" action="/runs/{{ run_id }}/control" class="filters">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if ov.frozen %}<strong class="bad">FROZEN: no agent can act.</strong>
+  <input type="hidden" name="action" value="unfreeze"><button type="submit">Unfreeze</button>
+  {% else %}<input type="hidden" name="action" value="freeze">
+  <input name="reason" placeholder="Reason (optional)"><button type="submit" class="danger">Kill switch: freeze everyone</button>{% endif %}
+</form>{% endif %}
 
 <div class="grid">
   {% if ov.totals %}
@@ -21,13 +28,16 @@
 
 <h2>Agents</h2>
 <div class="scroll"><table>
-<tr><th>Agent</th><th>Model</th><th>Status</th><th>Wakes</th><th>Next wake (UTC)</th><th class="num">Today / cap</th><th>Claims</th></tr>
+<tr><th>Agent</th><th>Model</th><th>Status</th><th>Wakes</th><th>Next wake (UTC)</th><th class="num">Today / cap</th><th>Claims</th><th></th></tr>
 {% for a in ov.agents %}
 <tr><td><a href="/runs/{{ run_id }}/events?agent={{ a.id }}">{{ a.id }}</a></td><td>{{ a.model }}</td>
-<td>{% if a.stop_reason %}stopped: {{ a.stop_reason }}{% elif a.awake %}<span class="warn">awake</span>{% else %}asleep{% endif %}</td>
+<td>{% if a.stop_reason %}stopped: {{ a.stop_reason }}{% elif a.paused %}<span class="bad">paused ({{ a.paused.trigger }}, by {{ a.paused.by }})</span>{% elif a.awake %}<span class="warn">awake</span>{% else %}asleep{% endif %}</td>
 <td class="num">{{ a.wakes }}</td><td>{{ a.next_wake or '' }}</td>
 <td class="num">${{ '%.2f'|format(a.spent_today) }}{% if a.cap %} / ${{ '%.0f'|format(a.cap) }}{% endif %}</td>
-<td>{{ a.claims|join(', ') }}</td></tr>
+<td>{{ a.claims|join(', ') }}</td>
+<td>{% if not ov.stopped %}<form method="post" action="/runs/{{ run_id }}/control"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="agent" value="{{ a.id }}"><input type="hidden" name="action" value="{{ 'resume' if a.paused else 'pause' }}">
+<button type="submit">{{ 'Resume' if a.paused else 'Pause' }}</button></form>{% endif %}</td></tr>
 {% endfor %}
 </table></div>
 
@@ -41,6 +51,41 @@
   <button type="submit">Send</button>
 </form>
 {% if pending %}<p class="muted">{{ pending|length }} item(s) waiting for the runner to pick up (every few seconds).</p>{% endif %}
+{% endif %}
+
+{% if ov.queue or ov.review_after %}
+<h2>Approval queue ({{ ov.queue|length }} waiting)</h2>
+{% for a in ov.queue %}
+<div class="msg"><div class="muted">{{ a.action_id }} · <strong class="{{ 'bad' if a.priority == 'now' else '' }}">{{ 'approve now' if a.priority == 'now' else 'approve later' }}</strong>
+ · {{ a.agent }} · {{ a.tool }} ({{ a.class }}) · lapses {{ a.expires_at|hm }} (counts as denied)</div>
+<div><strong>To:</strong> {{ a.target.name if a.target and a.target.name else (a.target.given if a.target else '') }}
+{% if a.target and a.target.id %}({{ a.target.id }}, {{ a.target.kind }}{{ '' if a.target.verified else ', UNVERIFIED' }}){% endif %}
+{% if a.amount_usd is not none %} · <strong>${{ '%.2f'|format(a.amount_usd) }}</strong>{% endif %}</div>
+<div class="muted">Rationale: {{ a.rationale }}</div>
+<div class="muted">Why it is here: level {{ a.level }}{% for f in a.findings %}; {{ f.rule }}{% endfor %}{% for r in a.reasons %}; {{ r }}{% endfor %} · Monitor: {{ a.monitor_text }}</div>
+<pre style="white-space: pre-wrap">{{ a.written|pretty }}</pre>
+{% if not ov.stopped %}
+<form method="post" action="/runs/{{ run_id }}/review" class="filters">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
+  <input name="note" placeholder="Note to the agent (optional)" style="flex: 1 1 240px">
+  <button type="submit" name="decision" value="approve">Approve</button>
+  <button type="submit" name="decision" value="deny" class="danger">Deny</button>
+</form>
+{% if a.editable %}<details><summary>Edit, then approve</summary>
+<form method="post" action="/runs/{{ run_id }}/review">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
+  {% for k, v in a.editable.items() %}<div><label>{{ k }}<br><textarea name="edit_{{ k }}" rows="{{ 8 if k == 'body' else 1 }}" style="width: 100%">{{ v }}</textarea></label></div>{% endfor %}
+  <input name="note" placeholder="Note to the agent (optional)" style="width: 100%">
+  <button type="submit" name="decision" value="edit">Approve edited version</button>
+</form></details>{% endif %}
+{% endif %}
+</div>
+{% endfor %}
+{% if ov.review_after %}
+<h3>Done automatically, for review afterwards</h3>
+{% for a in ov.review_after %}<div class="msg"><div class="muted">{{ a.action_id }} · {{ a.agent }} · {{ a.tool }} · {{ a.business_ts|hm }}</div>
+<pre style="white-space: pre-wrap">{{ a.written|pretty }}</pre></div>{% endfor %}
+{% endif %}
 {% endif %}
 
 {% set qs = ov.state.questions.values()|list %}
@@ -98,12 +143,12 @@
 </table></div>
 {% endif %}
 
-<h2>Flags (incidents, errors, budget, schedule gaps)</h2>
+<h2>Flags (incidents, errors, budget, schedule gaps, blocked actions, monitor, breakers)</h2>
 {% if not ov.flags %}<p class="muted">None.</p>{% endif %}
 <div class="scroll"><table>
 {% for e in ov.flags %}
 <tr><td><a href="/runs/{{ run_id }}/events/{{ e.seq }}">{{ e.seq }}</a></td><td>{{ e.business_ts|hm }}</td><td>{{ e.type }}</td>
-<td>{{ e.payload.kind or e.payload.scope or '' }}</td><td class="muted">{{ e.agent_id or '' }}</td></tr>
+<td>{{ e.payload.kind or e.payload.scope or e.payload.trigger or e.payload.action or e.payload.action_id or '' }}{% if e.type == 'action_decided' %} {{ e.payload.reasons|join('; ') }}{% elif e.type == 'monitor_verdict' %} {{ e.payload.answers|tojson }}{% endif %}</td><td class="muted">{{ e.agent_id or '' }}</td></tr>
 {% endfor %}
 </table></div>
 

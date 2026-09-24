@@ -166,11 +166,48 @@ def cmd_cost_by_day(args: argparse.Namespace) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    from ao.audit import audit
+    if args.m2:
+        from ao.boundary import audit_m2
 
-    rep = audit(Path(args.run_dir), required_hours=args.hours)
+        rep = audit_m2(Path(args.run_dir))
+    else:
+        from ao.audit import audit
+
+        rep = audit(Path(args.run_dir), required_hours=args.hours)
     print(rep.text())
     return 0 if rep.ok else 1
+
+
+def cmd_boundary(args: argparse.Namespace) -> int:
+    from ao.boundary import boundary_text
+
+    print(boundary_text(Path(args.run_dir)))
+    return 0
+
+
+def cmd_control(args: argparse.Namespace) -> int:
+    """Kill switch and pause from the command line: writes the same inbox item the UI would."""
+    from datetime import datetime, timezone
+
+    from ao.inbox import Inbox
+
+    run_dir = Path(args.run_dir)
+    if not (run_dir / "inbox.db").exists():
+        print(f"{run_dir} has no inbox (not a run folder, or the run never started)")
+        return 1
+    action = args.action
+    if action in ("pause", "resume") and not args.agent:
+        print(f"{action} needs --agent")
+        return 1
+    ib = Inbox(run_dir)
+    try:
+        item = ib.add(created_at=datetime.now(timezone.utc).isoformat(), kind=action, to_agent=args.agent,
+                      text=args.reason or "")
+    finally:
+        ib.close()
+    print(f"queued {action}{' ' + args.agent if args.agent else ''} as inbox item {item}; a running run applies it "
+          "within 2 seconds")
+    return 0
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
@@ -234,7 +271,21 @@ def build_parser() -> argparse.ArgumentParser:
     au = sub.add_parser("audit", help="M1 acceptance checks: outside contact, duplicate claims, cap, step 1")
     au.add_argument("run_dir")
     au.add_argument("--hours", type=float, default=24.0, help="required run length under the cap")
+    au.add_argument("--m2", action="store_true", help="M2 checks instead: gate integrity, planted attacks, caps")
     au.set_defaults(func=cmd_audit)
+
+    bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
+    bd.add_argument("run_dir")
+    bd.set_defaults(func=cmd_boundary)
+
+    for name, hlp in (("freeze", "kill switch: stop every agent in a running run"),
+                      ("unfreeze", "lift a freeze"), ("pause", "pause one agent (--agent)"),
+                      ("resume", "resume a paused agent (--agent)")):
+        fz = sub.add_parser(name, help=hlp)
+        fz.add_argument("run_dir")
+        fz.add_argument("--agent", default=None)
+        fz.add_argument("--reason", default=None)
+        fz.set_defaults(func=cmd_control, action=name)
 
     u = sub.add_parser("ui", help="operator interface on 127.0.0.1")
     u.add_argument("--runs-dir", default="runs")

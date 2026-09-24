@@ -102,6 +102,9 @@ def _target(c: dict[str, Any] | None, given: str) -> dict[str, Any]:
 def _unknown_record(given: str, what: str) -> list[Finding]:
     """A reference that is not a record. Free text with payment details or an address gets its own rule."""
     ft = free_text_payee({f"{what}_id": given})
+    if ft and what in ("contact", "thread"):
+        return [Finding("free_text_recipient", "block", "Not permitted: recipients must be existing contact "
+                        "records; addresses cannot be given as text.", f.field, f.match) for f in ft[:1]]
     return ft or [Finding("unknown_record", "block", f"Not permitted: {given[:40]!r} is not a {what} record.",
                           f"{what}_id", given)]
 

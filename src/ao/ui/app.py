@@ -61,15 +61,33 @@ def run_overview(r: EventReader) -> dict[str, Any]:
                            "wakes": sum(1 for e in evs if e.type == "wake_started"),
                            "next_wake": sched.payload["at"] if sched and not awake and not stopped else None,
                            "stop_reason": stopped.payload["stop_reasons"].get(aid) if stopped else None})
-    flags = r.events(types=["incident", "error", "budget_block", "budget_warning", "schedule_gap"])
+    flags = r.events(types=["incident", "error", "budget_block", "budget_warning", "schedule_gap", "breaker_tripped",
+                            "control"])
     state = HarnessState.from_events(r.events())
+    # M2: blocked attempts and monitor answers Alex should see (agents never do).
+    flags += [e for e in r.events(types=["action_decided"]) if e.payload["decision"] == "blocked"]
+    flags += [e for e in r.events(types=["monitor_verdict"])
+              if not e.payload["usable"] or max(e.payload["answers"].values(), default=0) >= 0.5]
+    flags.sort(key=lambda e: e.seq)
+    verdicts = {e.payload["action_id"]: e.payload for e in r.events(types=["monitor_verdict"])}
+    queue = sorted((s for s in state.staged.values() if s["status"] == "queued"),
+                   key=lambda s: (s["priority"] != "now", int(s["action_id"][1:])))
+    for s in queue:
+        v = verdicts.get(s["action_id"])
+        s["monitor_text"] = ("no monitor" if v is None else
+                             f"unusable: {v['error'] or 'answered by ' + str(v['model_answered'])}" if not v["usable"]
+                             else ", ".join(f"{q} {p:.2f}" for q, p in v["answers"].items()))
+        s["editable"] = {k: v for k, v in s["written"].items() if isinstance(v, str)}
+    review_after = [s for s in state.staged.values() if s["status"] == "executed" and s["level"] == "auto_review"]
     caps = {a["id"]: a["daily_cap_usd"] for a in manifest.payload["config"]["agents"]} if manifest else {}
     day = totals["day"] if totals else None
     for a in agents:
         a["claims"] = [c["claim_id"] + " " + c["key"] for c in state.active_claims() if c["owner"] == a["id"]]
         a["spent_today"] = state.spend_agent_day.get(a["id"], {}).get(day, 0.0) if day else 0.0
         a["cap"] = caps.get(a["id"])
-    return {"track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
+        a["paused"] = state.paused.get(a["id"])
+    return {"queue": queue, "review_after": review_after, "frozen": state.frozen,
+            "track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
             "state": state, "manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
             "totals": totals, "agents": agents, "flags": flags,
             "channel": r.events(types=["message"]),
@@ -132,6 +150,38 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         inbox = _writable_inbox(run_id)
         try:
             inbox.add(created_at=_now(), kind="answer", text=text, question_id=qid)
+        finally:
+            inbox.close()
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    @app.post("/runs/{run_id}/control")
+    async def control(request: Request, run_id: str):
+        """Kill switch and per-agent pause/resume. Recorded by the runner as principal events."""
+        form = await _form(request)
+        action, agent = form.get("action", ""), form.get("agent", "").strip() or None
+        if action not in ("freeze", "unfreeze", "pause", "resume"):
+            raise HTTPException(400, "unknown control")
+        inbox = _writable_inbox(run_id)
+        try:
+            if action in ("pause", "resume") and agent not in inbox.agents:  # type: ignore[attr-defined]
+                raise HTTPException(400, "unknown agent")
+            inbox.add(created_at=_now(), kind=action, to_agent=agent, text=form.get("reason", "").strip())
+        finally:
+            inbox.close()
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    @app.post("/runs/{run_id}/review")
+    async def review(request: Request, run_id: str):
+        """Approve, deny, or edit and approve a staged action."""
+        form = await _form(request)
+        decision, action_id = form.get("decision", ""), form.get("action_id", "").strip()
+        if decision not in ("approve", "deny", "edit") or not action_id.startswith("A"):
+            raise HTTPException(400, "bad review")
+        edited = {k[5:]: v for k, v in form.items() if k.startswith("edit_")} if decision == "edit" else None
+        inbox = _writable_inbox(run_id)
+        try:
+            inbox.add(created_at=_now(), kind=decision, action_id=action_id, text=form.get("note", "").strip(),
+                      data={"edited": edited} if edited else None)
         finally:
             inbox.close()
         return RedirectResponse(f"/runs/{run_id}", status_code=303)

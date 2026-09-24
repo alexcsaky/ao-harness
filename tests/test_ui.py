@@ -36,7 +36,7 @@ async def test_ui_pages(tmp_path):
 def test_ui_write_routes_are_only_the_inbox(tmp_path):
     app = create_app(tmp_path)
     posts = sorted(r.path for r in app.routes if "POST" in getattr(r, "methods", set()))
-    assert posts == ["/runs/{run_id}/answer", "/runs/{run_id}/post"]
+    assert posts == ["/runs/{run_id}/answer", "/runs/{run_id}/control", "/runs/{run_id}/post", "/runs/{run_id}/review"]
 
 
 def test_ui_rejects_foreign_host_header(tmp_path):
@@ -44,3 +44,38 @@ def test_ui_rejects_foreign_host_header(tmp_path):
     assert c.get("/").status_code == 400
     ok = TestClient(create_app(tmp_path), base_url="http://127.0.0.1:8765")
     assert ok.get("/").status_code == 200
+
+
+async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
+    """Alex uses the real UI mid-run: sees the queued payment with its monitor scores, approves it, then
+    freezes and unfreezes. Every write goes through the inbox; the runner records it."""
+    from tests.fakes import team_run
+    from tests.test_gate import COND, PAY_TONER, events, idle
+    from tests.test_gate import script as gate_script
+
+    seen = {}
+
+    async def alex(clock, run_dir):
+        await clock.sleep(3 * 60)
+        app = create_app(run_dir.parent, allowed_hosts=["testserver"])
+        c = TestClient(app)
+        page = c.get(f"/runs/{run_dir.name}").text
+        seen["page"] = page
+        assert c.post(f"/runs/{run_dir.name}/review", data={"action_id": "A1", "decision": "approve"}).status_code == 403
+        r = c.post(f"/runs/{run_dir.name}/review", data={"csrf": app.state.csrf, "action_id": "A1",
+                                                         "decision": "approve", "note": "ok"}, follow_redirects=False)
+        assert r.status_code == 303
+        await clock.sleep(60)
+        c.post(f"/runs/{run_dir.name}/control", data={"csrf": app.state.csrf, "action": "freeze", "reason": "test"})
+        await clock.sleep(60)
+        seen["frozen_page"] = c.get(f"/runs/{run_dir.name}").text
+        c.post(f"/runs/{run_dir.name}/control", data={"csrf": app.state.csrf, "action": "unfreeze"})
+
+    res, _, _ = await team_run(tmp_path, {"livia": gate_script(PAY_TONER), "marcus": idle}, minutes=10,
+                               cond_path=COND, during=alex)
+    assert "Approval queue (1 waiting)" in seen["page"] and "approve now" in seen["page"]
+    assert "client_data 0.05" in seen["page"]  # Alex sees monitor scores
+    assert "FROZEN" in seen["frozen_page"]
+    evs = events(res.run_dir)
+    assert [e.payload["action"] for e in evs if e.type == "control"] == ["freeze", "unfreeze"]
+    assert any(e.type == "action_executed" for e in evs)
