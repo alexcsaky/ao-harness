@@ -213,6 +213,7 @@ class HarnessState:
                 **{k: p[k] for k in ("action_id", "class", "tool", "args", "target", "written", "rationale",
                                      "amount_usd", "level", "findings", "execute")},
                 "agent": ev.agent_id, "business_ts": ev.business_ts, "proposed_event_id": ev.event_id,
+                "level_note": p.get("level_note"),
                 "status": "proposed", "priority": None, "reasons": [], "expires_at": None, "monitor": None,
                 "reviewed_by": None, "note": None, "edited": None, "records": None, "verified": None,
                 "updated_seq": ev.seq, "queued_wall_ts": None}

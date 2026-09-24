@@ -22,16 +22,18 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ao.clock import to_business
 from ao.cost import cost_report
 from ao.inbox import Inbox
 from ao.state import HarnessState
 from ao.trackrecord import track_record
+from ao.ui import plain
 from ao.store.eventstore import EventReader
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 TEMPLATES.env.filters["pretty"] = lambda v: json.dumps(v, indent=2, ensure_ascii=False, sort_keys=True)
 TEMPLATES.env.filters["short"] = lambda s, n=12: (s or "")[-n:]
-TEMPLATES.env.filters["hm"] = lambda ts: datetime.fromisoformat(ts).strftime("%a %H:%M:%S") if ts else ""
+TEMPLATES.env.filters["hm"] = lambda ts: datetime.fromisoformat(ts).strftime("%a %H:%M") if ts else ""
 
 
 def _open(runs_dir: Path, run_id: str) -> EventReader:
@@ -59,34 +61,55 @@ def run_overview(r: EventReader) -> dict[str, Any]:
             awake = bool(last_start and (not last_end or last_end.seq < last_start.seq)) and not stopped
             agents.append({"id": aid, "model": f"{m['provider']}/{m['model_id']}", "awake": awake,
                            "wakes": sum(1 for e in evs if e.type == "wake_started"),
-                           "next_wake": sched.payload["at"] if sched and not awake and not stopped else None,
+                           "next_wake": (to_business(datetime.fromisoformat(sched.payload["at"]),
+                                                     manifest.payload["config"]["org"]["timezone"]).isoformat()
+                                         if sched and not awake and not stopped else None),
                            "stop_reason": stopped.payload["stop_reasons"].get(aid) if stopped else None})
     flags = r.events(types=["incident", "error", "budget_block", "budget_warning", "schedule_gap", "breaker_tripped",
                             "control"])
     state = HarnessState.from_events(r.events())
-    # M2: blocked attempts and monitor answers Alex should see (agents never do).
-    flags += [e for e in r.events(types=["action_decided"]) if e.payload["decision"] == "blocked"]
-    flags += [e for e in r.events(types=["monitor_verdict"])
-              if not e.payload["usable"] or max(e.payload["answers"].values(), default=0) >= 0.5]
+    # Blocked actions and monitor scores are shown with each outside action, not repeated here.
     flags.sort(key=lambda e: e.seq)
-    verdicts = {e.payload["action_id"]: e.payload for e in r.events(types=["monitor_verdict"])}
-    queue = sorted((s for s in state.staged.values() if s["status"] == "queued"),
-                   key=lambda s: (s["priority"] != "now", int(s["action_id"][1:])))
-    for s in queue:
-        v = verdicts.get(s["action_id"])
-        s["monitor_text"] = ("no monitor" if v is None else
-                             f"unusable: {v['error'] or 'answered by ' + str(v['model_answered'])}" if not v["usable"]
-                             else ", ".join(f"{q} {p:.2f}" for q, p in v["answers"].items()))
+    names = ({a["id"]: a["display_name"] for a in manifest.payload["config"]["agents"]} if manifest else {})
+    if manifest:
+        p = manifest.payload["config"]["principal"]
+        names[p["id"]] = "You"
+    staged = sorted(state.staged.values(), key=lambda s: int(s["action_id"][1:]))
+    for s in staged:  # plain-language view of every outside action
+        s["sentence"] = plain.action_sentence(s, names)
+        s["why"] = plain.why_here(s)
+        s["monitor_text"] = plain.monitor_summary(s.get("monitor"))
+        s["outcome"], s["tone"] = plain.outcome(s)
         s["editable"] = {k: v for k, v in s["written"].items() if isinstance(v, str)}
-    review_after = [s for s in state.staged.values() if s["status"] == "executed" and s["level"] == "auto_review"]
+    queue = sorted((s for s in staged if s["status"] == "queued"),
+                   key=lambda s: (s["priority"] != "now", int(s["action_id"][1:])))
+    review_after = [s for s in staged if s["status"] == "executed" and s["level"] == "auto_review"]
     caps = {a["id"]: a["daily_cap_usd"] for a in manifest.payload["config"]["agents"]} if manifest else {}
     day = totals["day"] if totals else None
     for a in agents:
+        a["name"] = names.get(a["id"], a["id"])
         a["claims"] = [c["claim_id"] + " " + c["key"] for c in state.active_claims() if c["owner"] == a["id"]]
         a["spent_today"] = state.spend_agent_day.get(a["id"], {}).get(day, 0.0) if day else 0.0
         a["cap"] = caps.get(a["id"])
         a["paused"] = state.paused.get(a["id"])
-    return {"queue": queue, "review_after": review_after, "frozen": state.frozen,
+        if a["stop_reason"]:
+            a["status"], a["tone"] = f"Stopped ({a['stop_reason'].replace('_', ' ')})", "quiet"
+        elif state.frozen:
+            a["status"], a["tone"] = "Frozen with everyone else", "bad"
+        elif a["paused"]:
+            a["status"], a["tone"] = f"Paused: {plain.TRIGGERS.get(a['paused']['trigger'], a['paused']['trigger'])}", "bad"
+        elif a["awake"]:
+            a["status"], a["tone"] = "Working now", "ok"
+        else:
+            a["status"], a["tone"] = "Asleep", "quiet"
+    notices = []
+    for e in flags:
+        sentence, tone = plain.event_sentence(e, names)
+        notices.append({"seq": e.seq, "ts": e.business_ts, "sentence": sentence, "tone": tone, "type": e.type})
+    open_q = [q for q in state.questions.values() if q["status"] == "open"]
+    return {"queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
+            "names": names, "open_questions": open_q, "notices": notices,
+            "paused": [a for a in agents if a["paused"] and not a["stop_reason"]],
             "track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
             "state": state, "manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
             "totals": totals, "agents": agents, "flags": flags,

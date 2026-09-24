@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Event {{ ev.seq }} · {{ run_id }}{% endblock %}
-{% block nav %}<a href="/runs/{{ run_id }}">Back to run</a>{% if ev.wake_id %}<a href="/runs/{{ run_id }}/events?wake={{ ev.wake_id }}">This wake</a>{% endif %}
-<a href="/runs/{{ run_id }}/events/{{ ev.seq - 1 }}">← prev</a><a href="/runs/{{ run_id }}/events/{{ ev.seq + 1 }}">next →</a>{% endblock %}
+{% block nav %}<nav><a href="/runs/{{ run_id }}">Back to the run</a>{% if ev.wake_id %}<a href="/runs/{{ run_id }}/events?wake={{ ev.wake_id }}">This wake</a>{% endif %}
+<a href="/runs/{{ run_id }}/events/{{ ev.seq - 1 }}">← prev</a><a href="/runs/{{ run_id }}/events/{{ ev.seq + 1 }}">next →</a></nav>{% endblock %}
 {% block body %}
 <h1>Event {{ ev.seq }}: {{ ev.type }}</h1>
 <div class="scroll"><table>

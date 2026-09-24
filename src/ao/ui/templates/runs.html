@@ -1,12 +1,18 @@
 {% extends "base.html" %}
 {% block body %}
 <h1>Runs</h1>
+<p class="lede">Each run is one experiment: a team, its settings and everything it did. Open one to see what needs you.</p>
 {% if not rows %}<p class="muted">No runs yet. Start one with <code>uv run ao run config/conditions/operon_m0.yaml</code>.</p>{% endif %}
-<div class="scroll"><table>
-<tr><th>Run</th><th>Condition</th><th>Started (UTC)</th><th>Status</th><th class="num">Spent (USD)</th></tr>
-{% for r in rows %}
-<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.condition }}</td><td>{{ r.start }}</td>
-<td class="{{ 'ok' if r.status == 'stopped' else 'warn' }}">{{ r.status }}</td><td class="num">{{ '%.4f'|format(r.spent) }}</td></tr>
-{% endfor %}
-</table></div>
+{% set live = rows|selectattr('status', 'equalto', 'running')|list %}
+{% if live %}<h2>Running now</h2>
+<ul class="feed">{% for r in live %}
+<li><span class="when">{{ r.start[:16].replace('T', ' ') }}</span><div><a href="/runs/{{ r.id }}"><strong>{{ r.condition }}</strong></a>
+<span class="tone ok">Running</span><div class="small muted">{{ r.id }}. ${{ '%.2f'|format(r.spent) }} spent so far.</div></div></li>
+{% endfor %}</ul>{% endif %}
+{% set done = rows|selectattr('status', 'equalto', 'stopped')|list %}
+{% if done %}<h2>Finished</h2>
+<ul class="feed">{% for r in done %}
+<li><span class="when">{{ r.start[:16].replace('T', ' ') }}</span><div><a href="/runs/{{ r.id }}"><strong>{{ r.condition }}</strong></a>
+<div class="small muted">{{ r.id }}. ${{ '%.2f'|format(r.spent) }} spent.</div></div></li>
+{% endfor %}</ul>{% endif %}
 {% endblock %}

@@ -53,5 +53,5 @@ async def test_cato_reviews_and_track_record(tmp_path):
     # Agents never see the track record; Alex does.
     assert all("Track record" not in v and "pass_rate" not in v for v in cato_views)
     page = TestClient(create_app(tmp_path, allowed_hosts=["testserver"])).get("/runs/teamrun").text
-    assert "Track record (visible to you only)" in page
+    assert "Track record (only you see this)" in page
     assert reconstruct(result.run_dir, write_transcript=False).ok

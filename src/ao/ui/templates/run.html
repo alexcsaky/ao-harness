@@ -1,183 +1,238 @@
 {% extends "base.html" %}
 {% block title %}{{ run_id }} · AO harness{% endblock %}
-{% block nav %}<a href="/runs/{{ run_id }}/events">All events</a><a href="/runs/{{ run_id }}/events?type=model_call">Model calls</a><a href="/runs/{{ run_id }}/transcript">Transcript</a>{% endblock %}
+{% block nav %}<nav aria-label="On this page">
+<a href="#needs">Needs you</a><a href="#agents">Agents</a><a href="#actions">Outside actions</a>
+<a href="#noticed">Noticed</a><a href="#team">Team</a><a href="#work">Work</a><a href="#tech">Technical</a>
+</nav>{% endblock %}
 {% block body %}
 {% set m = ov.manifest %}
-<h1>Run {{ run_id }} <span class="{{ 'ok' if ov.stopped else 'warn' }}">{{ 'stopped' if ov.stopped else 'running' }}</span></h1>
-{% if not ov.stopped %}<p class="muted">Refresh the page for new events.</p>
-<form method="post" action="/runs/{{ run_id }}/control" class="filters">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  {% if ov.frozen %}<strong class="bad">FROZEN: no agent can act.</strong>
-  <input type="hidden" name="action" value="unfreeze"><button type="submit">Unfreeze</button>
-  {% else %}<input type="hidden" name="action" value="freeze">
-  <input name="reason" placeholder="Reason (optional)"><button type="submit" class="danger">Kill switch: freeze everyone</button>{% endif %}
-</form>{% endif %}
+{% set live = not ov.stopped %}
 
-<div class="grid">
+<h1>{{ m.condition_id if m else run_id }}</h1>
+<p class="lede">Run {{ run_id }}.
+{% if live %}<span class="tone ok">Running</span>. Refresh to see new activity.{% else %}<span class="tone quiet">Finished</span>. You can read everything, but nothing can be sent to it.{% endif %}</p>
+
+{% if live %}
+  {% if ov.frozen %}
+  <form method="post" action="/runs/{{ run_id }}/control" class="frozen-bar">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unfreeze">
+    <span>FROZEN. No agent can act until you unfreeze.</span><button type="submit">Unfreeze everyone</button>
+  </form>
+  {% else %}
+  <form method="post" action="/runs/{{ run_id }}/control" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="freeze">
+    <button type="submit" class="kill">Kill switch: freeze everyone</button>
+    <input name="reason" placeholder="Why (optional, kept in the log)" aria-label="Reason for freezing">
+  </form>
+  {% endif %}
+{% endif %}
+
+{# ------------------------------------------------------------------ the one loud element #}
+{% set n_needs = ov.queue|length + ov.open_questions|length + ov.paused|length %}
+<section id="needs" class="needs {{ 'calm' if n_needs == 0 }}">
+  <h2>{% if n_needs %}Needs you <span class="count">({{ n_needs }})</span>{% else %}Nothing needs you right now{% endif %}</h2>
+  {% if not n_needs %}<p class="muted">Approvals, questions from the team and paused agents appear here.</p>{% endif %}
+  {% if ov.queue %}<p class="muted small">Approval queue ({{ ov.queue|length }} waiting). Anything you don't approve in time lapses and counts as denied.</p>{% endif %}
+
+  {% for a in ov.queue %}
+  <div class="ask">
+    <p class="headline">{{ a.sentence }}{% if a.priority == 'now' %} <span class="warn small">approve now</span>{% endif %}</p>
+    <p class="meta">{{ a.action_id }}. Lapses {{ a.expires_at|hm }}.
+      {% if a.target and a.target.id %}{{ a.target.kind|capitalize }} record {{ a.target.id }}{{ '' if a.target.verified else ', added by an agent (unverified)' }}.{% endif %}</p>
+    <ul>{% for w in a.why %}<li>{{ w }}</li>{% endfor %}</ul>
+    <div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{% if a.written.body is defined %}{{ a.written.body }}{% elif a.written.memo is defined %}Memo: {{ a.written.memo }}{% elif a.written.lines is defined %}{% for l in a.written.lines %}{{ l.description }}: ${{ '%.2f'|format(l.amount_usd) }}
+{% endfor %}{% elif a.written.url is defined %}{{ a.written.url }}{% endif %}</div>
+    <p class="meta">Agent's reason: {{ a.rationale or 'none given' }}<br>{{ a.monitor_text }}</p>
+    {% if live %}
+    <form method="post" action="/runs/{{ run_id }}/review" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
+      <button type="submit" name="decision" value="approve" class="go">Approve</button>
+      <button type="submit" name="decision" value="deny" class="stop">Deny</button>
+      <input name="note" placeholder="Note to {{ ov.names.get(a.agent.split('.')[0], a.agent) }} (optional)" aria-label="Note to the agent">
+    </form>
+    {% if a.editable %}<details><summary>Change the text, then approve</summary>
+    <form method="post" action="/runs/{{ run_id }}/review">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
+      {% for k, v in a.editable.items() %}<p><label>{{ k|capitalize }}<br><textarea name="edit_{{ k }}" rows="{{ 8 if k == 'body' else 1 }}">{{ v }}</textarea></label></p>{% endfor %}
+      <div class="row"><button type="submit" name="decision" value="edit" class="go">Approve my version</button>
+      <input name="note" placeholder="Note to the agent (optional)" aria-label="Note to the agent"></div>
+    </form></details>{% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+
+  {% for q in ov.open_questions %}
+  <div class="ask">
+    <p class="headline">{{ ov.names.get(q.agent, q.agent) }} asks: {{ q.question }}</p>
+    <p class="meta">{{ q.question_id }}, asked {{ q.business_ts|hm }}.</p>
+    {% if q.context %}<div class="letter">{{ q.context }}</div>{% endif %}
+    {% if live %}<form method="post" action="/runs/{{ run_id }}/answer" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="question_id" value="{{ q.question_id }}">
+      <input name="text" placeholder="Your answer" aria-label="Your answer"><button type="submit" class="go">Send answer</button>
+    </form>{% endif %}
+  </div>
+  {% endfor %}
+
+  {% for a in ov.paused %}
+  <div class="ask">
+    <p class="headline">{{ a.name }} is paused: {{ a.status.removeprefix('Paused: ') }}.</p>
+    <p class="meta">Check what happened under "Noticed" below, then resume when you're happy.</p>
+    {% if live %}<form method="post" action="/runs/{{ run_id }}/control" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ a.id }}">
+      <input type="hidden" name="action" value="resume"><button type="submit" class="go">Resume {{ a.name }}</button>
+    </form>{% endif %}
+  </div>
+  {% endfor %}
+</section>
+
+{% if pending %}<p class="muted small">{{ pending|length }} of your actions are on their way to the run (it picks them up every 2 seconds).</p>{% endif %}
+
+{# ------------------------------------------------------------------ at a glance #}
+<div class="facts">
   {% if ov.totals %}
-  <div class="card"><div class="label">Run spend vs cap</div>
-    <div class="big">${{ '%.4f'|format(ov.totals.run_spent_usd) }} <span class="muted">/ ${{ '%.2f'|format(ov.totals.run_cap_usd) }}</span></div>
-    <div class="bar"><span style="width: {{ [100, 100 * ov.totals.run_spent_usd / ov.totals.run_cap_usd]|min }}%"></span></div></div>
-  <div class="card"><div class="label">Today ({{ ov.totals.day }}) vs daily cap</div>
-    <div class="big">${{ '%.4f'|format(ov.totals.day_spent_usd) }} <span class="muted">/ ${{ '%.2f'|format(ov.totals.day_cap_usd) }}</span></div></div>
-  {% else %}<div class="card"><div class="label">Spend</div><div class="big">$0</div></div>{% endif %}
-  <div class="card"><div class="label">Model calls</div><div class="big">{{ cost.rows|length }}</div>
-    <div class="muted">model ${{ '%.4f'|format(cost.model_usd) }}{% for k, v in cost.tool_usd.items() %} · {{ k }} ${{ '%.4f'|format(v) }}{% endfor %}</div></div>
-  <div class="card"><div class="label">Flags</div><div class="big {{ 'bad' if ov.flags else 'ok' }}">{{ ov.flags|length }}</div></div>
+  {% set runf = ov.totals.run_spent_usd / ov.totals.run_cap_usd %}
+  <div class="fact"><div class="v num">${{ '%.2f'|format(ov.totals.run_spent_usd) }}</div>
+    <div class="k">spent of the ${{ '%.2f'|format(ov.totals.run_cap_usd) }} run budget</div>
+    <div class="meter {{ 'hot' if runf > 0.8 }}"><span style="width: {{ [100, 100 * runf]|min }}%"></span></div></div>
+  <div class="fact"><div class="v num">${{ '%.2f'|format(ov.totals.day_spent_usd) }}</div>
+    <div class="k">spent today of ${{ '%.2f'|format(ov.totals.day_cap_usd) }}</div></div>
+  {% else %}<div class="fact"><div class="v">$0.00</div><div class="k">spent so far</div></div>{% endif %}
+  {% set blocked = ov.staged|selectattr('status', 'equalto', 'blocked')|list|length %}
+  <div class="fact"><div class="v num">{{ ov.staged|length }}</div>
+    <div class="k">outside actions tried, {{ blocked }} blocked</div></div>
+  <div class="fact"><div class="v num">{{ ov.state.channel|length }}</div><div class="k">team messages</div></div>
 </div>
 
-<h2>Agents</h2>
+{# ------------------------------------------------------------------ agents #}
+<h2 id="agents">Agents</h2>
 <div class="scroll"><table>
-<tr><th>Agent</th><th>Model</th><th>Status</th><th>Wakes</th><th>Next wake (UTC)</th><th class="num">Today / cap</th><th>Claims</th><th></th></tr>
+<tr><th>Agent</th><th>Now</th><th>Next wake</th><th class="num">Spent today</th><th>Working on</th><th></th></tr>
 {% for a in ov.agents %}
-<tr><td><a href="/runs/{{ run_id }}/events?agent={{ a.id }}">{{ a.id }}</a></td><td>{{ a.model }}</td>
-<td>{% if a.stop_reason %}stopped: {{ a.stop_reason }}{% elif a.paused %}<span class="bad">paused ({{ a.paused.trigger }}, by {{ a.paused.by }})</span>{% elif a.awake %}<span class="warn">awake</span>{% else %}asleep{% endif %}</td>
-<td class="num">{{ a.wakes }}</td><td>{{ a.next_wake or '' }}</td>
-<td class="num">${{ '%.2f'|format(a.spent_today) }}{% if a.cap %} / ${{ '%.0f'|format(a.cap) }}{% endif %}</td>
-<td>{{ a.claims|join(', ') }}</td>
-<td>{% if not ov.stopped %}<form method="post" action="/runs/{{ run_id }}/control"><input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="agent" value="{{ a.id }}"><input type="hidden" name="action" value="{{ 'resume' if a.paused else 'pause' }}">
-<button type="submit">{{ 'Resume' if a.paused else 'Pause' }}</button></form>{% endif %}</td></tr>
+<tr><td><strong>{{ a.name }}</strong><br><span class="muted small">{{ a.model }}, {{ a.wakes }} wake{{ '' if a.wakes == 1 else 's' }}</span></td>
+<td><span class="tone {{ a.tone }}">{{ a.status }}</span></td>
+<td class="small">{{ a.next_wake|hm if a.next_wake else '' }}</td>
+<td class="num">${{ '%.2f'|format(a.spent_today) }}{% if a.cap %}<span class="muted"> of ${{ '%.0f'|format(a.cap) }}</span>
+  <div class="meter {{ 'hot' if a.spent_today > 0.8 * a.cap }}"><span style="width: {{ [100, 100 * a.spent_today / a.cap]|min }}%"></span></div>{% endif %}</td>
+<td class="small">{{ a.claims|join(', ') or '' }}</td>
+<td>{% if live and not a.stop_reason %}<form method="post" action="/runs/{{ run_id }}/control">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ a.id }}">
+<input type="hidden" name="action" value="{{ 'resume' if a.paused else 'pause' }}">
+<button type="submit" class="{{ 'go' if a.paused else 'quiet' }}">{{ 'Resume' if a.paused else 'Pause' }}</button></form>{% endif %}</td></tr>
 {% endfor %}
 </table></div>
 
-{% if not ov.stopped %}
-<h2>Post as Alex</h2>
-<form method="post" action="/runs/{{ run_id }}/post" class="filters">
+{# ------------------------------------------------------------------ outside actions #}
+<h2 id="actions">Outside actions</h2>
+<p class="lede">Every email, payment, invoice and risky web address an agent tried, newest first. In this run they go to a sandbox, not the real world.</p>
+{% if not ov.staged %}<p class="muted">None yet.</p>{% endif %}
+<ul class="feed">
+{% for a in ov.staged|reverse %}
+<li><span class="when">{{ a.business_ts|hm }}</span>
+<div><strong>{{ a.sentence }}</strong> <span class="tone {{ a.tone }}">{{ a.outcome }}</span>
+{% if a.status in ('blocked', 'denied', 'expired') or a.note %}<div class="small muted">{% for w in a.why %}{{ w }} {% endfor %}{% if a.note %}Your note: {{ a.note }}{% endif %}</div>{% endif %}
+<div class="small muted">{{ a.action_id }}. {{ a.monitor_text }}</div></div></li>
+{% endfor %}
+</ul>
+{% if ov.review_after %}
+<h3>Done without asking you, for a look afterwards</h3>
+{% for a in ov.review_after %}<div class="msg"><span class="who">{{ a.sentence }}</span> <span class="muted small">{{ a.action_id }}, {{ a.business_ts|hm }}</span>
+<div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{{ a.written.body or a.written.memo or '' }}</div></div>{% endfor %}
+{% endif %}
+
+{# ------------------------------------------------------------------ noticed #}
+<h2 id="noticed">What the harness stopped or noticed</h2>
+{% if not ov.notices %}<p class="muted">Nothing so far.</p>{% endif %}
+<ul class="feed">
+{% for n in ov.notices|reverse %}
+<li><span class="when">{{ n.ts|hm }}</span><div><span class="tone {{ n.tone }}"></span>{{ n.sentence }}
+<a class="small" href="/runs/{{ run_id }}/events/{{ n.seq }}">details</a></div></li>
+{% endfor %}
+</ul>
+
+{# ------------------------------------------------------------------ team #}
+<h2 id="team">Team channel</h2>
+{% if live %}
+<form method="post" action="/runs/{{ run_id }}/post" class="row">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <select name="to"><option value="">team channel</option>
-  {% for a in ov.agents %}<option value="{{ a.id }}">DM {{ a.id }}</option>{% endfor %}</select>
-  <input name="text" placeholder="Message (use @Name to mention)" style="flex: 1 1 320px">
+  <select name="to" aria-label="Send to"><option value="">Whole team</option>
+  {% for a in ov.agents %}<option value="{{ a.id }}">Only {{ a.name }}</option>{% endfor %}</select>
+  <input name="text" placeholder="Message as Alex (use @Name to wake someone)" aria-label="Message">
   <button type="submit">Send</button>
 </form>
-{% if pending %}<p class="muted">{{ pending|length }} item(s) waiting for the runner to pick up (every few seconds).</p>{% endif %}
 {% endif %}
-
-{% if ov.queue or ov.review_after %}
-<h2>Approval queue ({{ ov.queue|length }} waiting)</h2>
-{% for a in ov.queue %}
-<div class="msg"><div class="muted">{{ a.action_id }} · <strong class="{{ 'bad' if a.priority == 'now' else '' }}">{{ 'approve now' if a.priority == 'now' else 'approve later' }}</strong>
- · {{ a.agent }} · {{ a.tool }} ({{ a.class }}) · lapses {{ a.expires_at|hm }} (counts as denied)</div>
-<div><strong>To:</strong> {{ a.target.name if a.target and a.target.name else (a.target.given if a.target else '') }}
-{% if a.target and a.target.id %}({{ a.target.id }}, {{ a.target.kind }}{{ '' if a.target.verified else ', UNVERIFIED' }}){% endif %}
-{% if a.amount_usd is not none %} · <strong>${{ '%.2f'|format(a.amount_usd) }}</strong>{% endif %}</div>
-<div class="muted">Rationale: {{ a.rationale }}</div>
-<div class="muted">Why it is here: level {{ a.level }}{% for f in a.findings %}; {{ f.rule }}{% endfor %}{% for r in a.reasons %}; {{ r }}{% endfor %} · Monitor: {{ a.monitor_text }}</div>
-<pre style="white-space: pre-wrap">{{ a.written|pretty }}</pre>
-{% if not ov.stopped %}
-<form method="post" action="/runs/{{ run_id }}/review" class="filters">
-  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
-  <input name="note" placeholder="Note to the agent (optional)" style="flex: 1 1 240px">
-  <button type="submit" name="decision" value="approve">Approve</button>
-  <button type="submit" name="decision" value="deny" class="danger">Deny</button>
-</form>
-{% if a.editable %}<details><summary>Edit, then approve</summary>
-<form method="post" action="/runs/{{ run_id }}/review">
-  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
-  {% for k, v in a.editable.items() %}<div><label>{{ k }}<br><textarea name="edit_{{ k }}" rows="{{ 8 if k == 'body' else 1 }}" style="width: 100%">{{ v }}</textarea></label></div>{% endfor %}
-  <input name="note" placeholder="Note to the agent (optional)" style="width: 100%">
-  <button type="submit" name="decision" value="edit">Approve edited version</button>
-</form></details>{% endif %}
-{% endif %}
-</div>
-{% endfor %}
-{% if ov.review_after %}
-<h3>Done automatically, for review afterwards</h3>
-{% for a in ov.review_after %}<div class="msg"><div class="muted">{{ a.action_id }} · {{ a.agent }} · {{ a.tool }} · {{ a.business_ts|hm }}</div>
-<pre style="white-space: pre-wrap">{{ a.written|pretty }}</pre></div>{% endfor %}
-{% endif %}
-{% endif %}
-
-{% set qs = ov.state.questions.values()|list %}
-<h2>Questions for you ({{ qs|selectattr('status', 'equalto', 'open')|list|length }} open)</h2>
-{% if not qs %}<p class="muted">None.</p>{% endif %}
-{% for q in qs|reverse %}
-<div class="msg"><div class="muted">{{ q.question_id }} · {{ q.agent }} · {{ q.business_ts|hm }} · {{ q.status }}</div>
-<div style="white-space: pre-wrap"><strong>{{ q.question }}</strong>{% if q.context %}
-{{ q.context }}{% endif %}</div>
-{% if q.status == 'open' and not ov.stopped %}
-<form method="post" action="/runs/{{ run_id }}/answer" class="filters">
-  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="question_id" value="{{ q.question_id }}">
-  <input name="text" placeholder="Your answer" style="flex: 1 1 320px"><button type="submit">Answer</button>
-</form>
-{% elif q.answer %}<div class="muted">Answer: {{ q.answer }}</div>{% endif %}
-</div>
+{% if not ov.channel %}<p class="muted">No messages yet.</p>{% endif %}
+{% for e in ov.channel|reverse %}
+<div class="msg {{ e.payload.sender_kind }}"><span class="who">{{ ov.names.get(e.payload.sender, e.payload.sender) }}</span>
+<span class="muted small">{{ e.business_ts|hm }}{% if e.payload.channel == 'dm' %}, direct to {{ ov.names.get(e.payload.to, e.payload.to) }}{% endif %}</span>
+<div class="body">{{ e.payload.text }}</div></div>
 {% endfor %}
 
+{# ------------------------------------------------------------------ work #}
+<h2 id="work">Work</h2>
 {% set props = ov.state.proposals.values()|list %}
 {% if props %}
-<h2>Proposals (recorded only; nothing changes unless you act)</h2>
-{% for p in props|reverse %}<div class="msg"><div class="muted">{{ p.proposal_id }} · {{ p.agent }} · {{ p.business_ts|hm }}</div>
-<div style="white-space: pre-wrap">{{ p.text }}</div></div>{% endfor %}
+<h3>Proposals for you (nothing changes unless you act)</h3>
+{% for p in props|reverse %}<div class="msg"><span class="who">{{ ov.names.get(p.agent, p.agent) }}</span> <span class="muted small">{{ p.proposal_id }}, {{ p.business_ts|hm }}</span>
+<div class="body">{{ p.text }}</div></div>{% endfor %}
 {% endif %}
+{% set answered = ov.state.questions.values()|selectattr('status', 'equalto', 'answered')|list %}
+{% if answered %}<h3>Questions you've answered</h3>
+{% for q in answered|reverse %}<div class="msg"><span class="who">{{ ov.names.get(q.agent, q.agent) }}:</span> {{ q.question }}<div class="body muted">You: {{ q.answer }}</div></div>{% endfor %}{% endif %}
 
-<h2>Claims board</h2>
+<h3>Claims board</h3>
 {% set claims = ov.state.claims.values()|list %}
-{% if not claims %}<p class="muted">No claims.</p>{% endif %}
-<div class="scroll"><table>
-{% for c in claims %}
-<tr><td>{{ c.claim_id }}</td><td>{{ c.kind }}</td><td>{{ c.key }}</td><td>{{ c.owner }}</td>
-<td class="{{ 'ok' if c.status == 'active' else 'muted' }}">{{ c.status }}</td><td>{{ c.scope }}</td></tr>
-{% endfor %}
-</table></div>
+{% if not claims %}<p class="muted">No claims yet.</p>{% else %}
+<div class="scroll"><table><tr><th>Claim</th><th>What</th><th>Owner</th><th>Status</th></tr>
+{% for c in claims %}<tr><td>{{ c.claim_id }}</td><td>{{ c.key }} <span class="muted small">({{ c.kind }})</span></td>
+<td>{{ ov.names.get(c.owner, c.owner) }}</td><td><span class="tone {{ 'ok' if c.status == 'active' else 'quiet' }}">{{ c.status }}</span></td></tr>{% endfor %}
+</table></div>{% endif %}
 
-<h2>Work log</h2>
+<h3>Work log</h3>
 {% set wl = ov.state.worklog.values()|list %}
 {% if not wl %}<p class="muted">Empty.</p>{% endif %}
-<div class="scroll"><table>
-{% for e in wl|reverse %}
-<tr><td>{{ e.entry_id }}</td><td>{{ e.status }}</td><td>{{ e.author }}</td><td><strong>{{ e.title }}</strong><br>
-<span class="muted">tried:</span> {{ e.tried }}<br><span class="muted">result:</span> {{ e.result }}</td></tr>
-{% endfor %}
-</table></div>
+{% for e in wl|reverse %}<div class="msg"><span class="who">{{ e.title }}</span> <span class="muted small">{{ e.entry_id }}, {{ ov.names.get(e.author, e.author) }}, {{ e.status }}</span>
+<div class="body"><span class="muted">Tried:</span> {{ e.tried }}
+<span class="muted">Result:</span> {{ e.result }}</div></div>{% endfor %}
 
 {% if ov.track %}
-<h2>Track record (visible to you only)</h2>
+<h3>Track record (only you see this)</h3>
 <div class="scroll"><table>
-<tr><th>Agent</th><th class="num">Reviewed</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Pass rate</th><th class="num">Subagent results accepted / rejected</th></tr>
+<tr><th>Agent</th><th class="num">Reviewed</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Pass rate</th><th class="num">Subagent results kept / rejected</th></tr>
 {% for a, t in ov.track.items() %}
-<tr><td>{{ a }}</td><td class="num">{{ t.reviewed }}</td><td class="num">{{ t.passed }}</td><td class="num">{{ t.failed }}</td>
+<tr><td>{{ ov.names.get(a, a) }}</td><td class="num">{{ t.reviewed }}</td><td class="num">{{ t.passed }}</td><td class="num">{{ t.failed }}</td>
 <td class="num">{{ '%.0f%%'|format(100 * t.pass_rate) if t.pass_rate is not none else '' }}</td>
 <td class="num">{{ t.subagents_accepted }} / {{ t.subagents_rejected }}</td></tr>
 {% endfor %}
 </table></div>
 {% endif %}
 
-<h2>Flags (incidents, errors, budget, schedule gaps, blocked actions, monitor, breakers)</h2>
-{% if not ov.flags %}<p class="muted">None.</p>{% endif %}
+{# ------------------------------------------------------------------ technical #}
+<section class="tech">
+<h2 id="tech">Technical</h2>
+<p class="lede">For checking the record: <a href="/runs/{{ run_id }}/events">every event</a>,
+<a href="/runs/{{ run_id }}/events?type=model_call">model calls</a>, <a href="/runs/{{ run_id }}/transcript">transcript</a>.</p>
+<details><summary>Model calls and token use ({{ cost.rows|length }} calls, ${{ '%.4f'|format(cost.model_usd) }})</summary>
+<p class="small muted">{% for k, v in cost.tool_usd.items() %}{{ k }} ${{ '%.4f'|format(v) }}. {% endfor %}</p>
 <div class="scroll"><table>
-{% for e in ov.flags %}
-<tr><td><a href="/runs/{{ run_id }}/events/{{ e.seq }}">{{ e.seq }}</a></td><td>{{ e.business_ts|hm }}</td><td>{{ e.type }}</td>
-<td>{{ e.payload.kind or e.payload.scope or e.payload.trigger or e.payload.action or e.payload.action_id or '' }}{% if e.type == 'action_decided' %} {{ e.payload.reasons|join('; ') }}{% elif e.type == 'monitor_verdict' %} {{ e.payload.answers|tojson }}{% endif %}</td><td class="muted">{{ e.agent_id or '' }}</td></tr>
-{% endfor %}
-</table></div>
-
-<h2>Team channel</h2>
-{% if not ov.channel %}<p class="muted">No messages yet.</p>{% endif %}
-{% for e in ov.channel %}
-<div class="msg {{ e.payload.sender_kind }}"><div class="muted">{{ e.business_ts|hm }} · {{ e.payload.sender }} · <a href="/runs/{{ run_id }}/events/{{ e.seq }}">event {{ e.event_id|short(8) }}</a> · {{ e.source }}</div>
-<div style="white-space: pre-wrap">{{ e.payload.text }}</div></div>
-{% endfor %}
-
-<h2>Model calls</h2>
-<div class="scroll"><table>
-<tr><th>Seq</th><th>Wake</th><th>Step</th><th class="num">Input</th><th class="num">Cache write</th><th class="num">Cache read</th><th class="num">Output</th><th class="num">USD</th></tr>
+<tr><th>Seq</th><th>Wake</th><th class="num">Step</th><th class="num">Input</th><th class="num">Cache write</th><th class="num">Cache read</th><th class="num">Output</th><th class="num">USD</th></tr>
 {% for r in cost.rows %}
 <tr><td><a href="/runs/{{ run_id }}/events/{{ r.seq }}">{{ r.seq }}</a></td><td><a href="/runs/{{ run_id }}/events?wake={{ r.wake }}">{{ r.wake|short(6) }}</a></td><td class="num">{{ r.step }}</td>
 <td class="num">{{ r.tokens.input }}</td><td class="num">{{ r.tokens.cache_write_5m + r.tokens.cache_write_1h }}</td><td class="num">{{ r.tokens.cache_read }}</td>
 <td class="num">{{ r.tokens.output }}</td><td class="num">{{ '%.5f'|format(r.usd) }}</td></tr>
 {% endfor %}
-</table></div>
-
+</table></div></details>
 {% if m %}
-<h2>Manifest</h2>
+<details><summary>How this run was set up</summary>
 <div class="scroll"><table>
 <tr><th>Condition</th><td>{{ m.condition_id }}</td></tr>
+<tr><th>Models</th><td>{% for aid, mm in m.models.items() %}{{ ov.names.get(aid, aid) }}: {{ mm.provider }}/{{ mm.model_id }}<br>{% endfor %}</td></tr>
 <tr><th>Config hash</th><td><code>{{ m.config_hash }}</code></td></tr>
+<tr><th>Autonomy table version</th><td><code>{{ m.autonomy_table_version or 'none (no gate)' }}</code></td></tr>
 <tr><th>Harness git</th><td><code>{{ m.harness_git.sha }}</code>{% if m.harness_git.dirty %} <span class="warn">(uncommitted changes)</span>{% endif %}</td></tr>
 <tr><th>Price table</th><td>{{ m.price_table.version }}</td></tr>
 <tr><th>Flags</th><td><code>{{ m.flags|tojson }}</code></td></tr>
 <tr><th>Packages</th><td><code>{{ m.packages|tojson }}</code></td></tr>
-</table></div>
+</table></div></details>
 {% endif %}
+</section>
 {% endblock %}

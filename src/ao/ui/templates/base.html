@@ -4,44 +4,120 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}AO harness{% endblock %}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
 <style>
-:root { --bg:#fbfaf7; --fg:#1d1d1b; --muted:#6b6a64; --line:#e3e0d8; --card:#ffffff; --accent:#2f5d8a;
-        --ok:#2e7d4f; --warn:#a86a00; --bad:#b3261e; --code:#f3f1ec; }
+/* Tokens. One accent family per meaning: amber = needs you, red = stopped, green = done, indigo = you. */
+:root {
+  --paper: #f2f4f3; --sheet: #ffffff; --ink: #18302f; --muted: #5b6b6a; --rule: #d3dbd9; --wash: #e6ebe9;
+  --need: #a86411; --need-wash: #fbf1e3; --stop: #b0302a; --stop-wash: #f9e7e5;
+  --done: #2e7351; --done-wash: #e5f2eb; --you: #3847b8; --you-wash: #e8eafa;
+  --radius: 10px; --measure: 72ch;
+}
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#161614; --fg:#e8e6e0; --muted:#9a978e; --line:#2e2d29; --card:#1f1e1b; --accent:#8db4dc;
-          --ok:#6cc58f; --warn:#e0a53a; --bad:#ef7a72; --code:#262521; }
+  :root {
+    --paper: #131b1b; --sheet: #1b2525; --ink: #e3ecea; --muted: #97a8a6; --rule: #2e3b3a; --wash: #223030;
+    --need: #e8a54b; --need-wash: #2e2517; --stop: #f08a80; --stop-wash: #331c1a;
+    --done: #72c59b; --done-wash: #17291f; --you: #9aa6ff; --you-wash: #1f2340;
+  }
 }
 * { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, "Segoe UI", sans-serif; }
-header { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
-header a.brand { font-weight:600; color:var(--fg); text-decoration:none; }
-header .ro { color:var(--muted); font-size:13px; }
-main { padding:16px; max-width:1200px; margin:0 auto; }
-a { color:var(--accent); }
-h1 { font-size:20px; margin:0 0 12px; } h2 { font-size:16px; margin:24px 0 8px; }
-.grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; }
-.label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
-.big { font-size:22px; font-variant-numeric:tabular-nums; }
-table { width:100%; border-collapse:collapse; font-size:14px; }
-th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
-th { color:var(--muted); font-weight:500; }
-td.num { font-variant-numeric:tabular-nums; text-align:right; }
-.scroll { overflow-x:auto; }
-pre, code { background:var(--code); border-radius:6px; font:13px/1.45 ui-monospace, Consolas, monospace; }
-pre { padding:10px; overflow-x:auto; white-space:pre-wrap; word-break:break-word; }
-.ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .muted { color:var(--muted); }
-button.danger { border-color: var(--bad); color: var(--bad); }
-.msg { border-left:3px solid var(--line); padding:4px 10px; margin:8px 0; }
-.msg.principal { border-color:var(--accent); }
-.bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; }
-.bar > span { display:block; height:100%; background:var(--accent); }
-form.filters { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
-select, input, button { font:inherit; padding:4px 6px; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:4px; }
+html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--paper); color: var(--ink);
+       font: 16px/1.55 "Atkinson Hyperlegible", system-ui, "Segoe UI", sans-serif; }
+a { color: var(--you); text-underline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--you); outline-offset: 2px; border-radius: 4px; }
+
+.top { position: sticky; top: 0; z-index: 5; background: var(--paper); border-bottom: 1px solid var(--rule); }
+.top-in { max-width: 1080px; margin: 0 auto; padding: 10px 16px; display: flex; gap: 20px; align-items: center;
+          flex-wrap: wrap; }
+.brand { font-weight: 700; color: var(--ink); text-decoration: none; }
+.top nav { display: flex; gap: 14px; flex-wrap: wrap; font-size: 15px; }
+.top nav a { color: var(--muted); text-decoration: none; }
+.top nav a:hover { color: var(--ink); text-decoration: underline; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 80px; }
+
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 4px; letter-spacing: -0.01em; }
+h2 { font-size: 21px; margin: 44px 0 6px; }
+h3 { font-size: 17px; margin: 22px 0 6px; }
+p { max-width: var(--measure); }
+.lede { color: var(--muted); margin: 0 0 20px; max-width: var(--measure); }
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* Status words carry meaning through colour and a leading mark, never colour alone. */
+.tone { font-weight: 700; white-space: nowrap; }
+.tone::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%;
+                margin-right: .4em; background: currentColor; vertical-align: .05em; }
+.tone.ok { color: var(--done); } .tone.warn { color: var(--need); } .tone.bad { color: var(--stop); }
+.tone.quiet { color: var(--muted); font-weight: 400; }
+.ok { color: var(--done); } .warn { color: var(--need); } .bad { color: var(--stop); }
+
+/* The one loud element: what needs Alex now. */
+.needs { background: var(--sheet); border: 2px solid var(--need); border-radius: var(--radius); padding: 18px 20px;
+         margin: 8px 0 12px; }
+.needs.calm { border-color: var(--rule); }
+.needs > h2 { margin: 0 0 4px; font-size: 22px; }
+.needs .count { color: var(--need); }
+.ask { border-top: 1px solid var(--rule); padding: 16px 0 4px; }
+.ask:first-of-type { border-top: 0; }
+.ask .headline { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
+.ask ul { margin: 6px 0; padding-left: 20px; }
+.ask .meta { color: var(--muted); font-size: 14px; }
+.letter { background: var(--wash); border-radius: 8px; padding: 12px 14px; margin: 10px 0; white-space: pre-wrap;
+          max-width: var(--measure); font-size: 15px; }
+.letter b { display: block; margin-bottom: 4px; }
+
+.frozen-bar { background: var(--stop); color: #fff; border-radius: var(--radius); padding: 14px 18px;
+              display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; font-weight: 700; }
+.frozen-bar button { background: #fff; color: var(--stop); border-color: #fff; }
+
+button, .btn { font: inherit; font-size: 15px; font-weight: 700; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+               border: 2px solid var(--ink); background: var(--sheet); color: var(--ink); }
+button.go { background: var(--done); border-color: var(--done); color: #fff; }
+button.stop { border-color: var(--stop); color: var(--stop); }
+button.kill { background: var(--stop); border-color: var(--stop); color: #fff; }
+button.quiet { border-color: var(--rule); font-weight: 400; }
+input, textarea, select { font: inherit; font-size: 15px; padding: 7px 9px; border-radius: 8px;
+                          border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); }
+textarea { width: 100%; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+.row input[type=text], .row input:not([type]) { flex: 1 1 260px; }
+form.filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+details > summary { cursor: pointer; color: var(--you); margin: 6px 0; }
+
+/* Plain lists and tables. */
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0 28px; margin: 14px 0 6px; }
+.fact { padding: 10px 0; border-top: 1px solid var(--rule); }
+.fact .v { font-size: 22px; font-weight: 700; }
+.fact .k { color: var(--muted); font-size: 14px; }
+.meter { height: 6px; background: var(--wash); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+.meter > span { display: block; height: 100%; background: var(--ink); }
+.meter.hot > span { background: var(--need); }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { color: var(--muted); font-weight: 400; font-size: 14px; }
+td.num, th.num { text-align: right; }
+.scroll { overflow-x: auto; }
+.feed { list-style: none; padding: 0; margin: 8px 0; }
+.feed li { display: grid; grid-template-columns: 7.5em 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.feed .when { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.msg { padding: 10px 0; border-bottom: 1px solid var(--rule); max-width: 82ch; }
+.msg .who { font-weight: 700; }
+.msg.principal .who { color: var(--you); }
+.msg .body { white-space: pre-wrap; margin-top: 2px; }
+pre, code { background: var(--wash); border-radius: 6px; font: 13px/1.45 ui-monospace, Consolas, monospace; }
+pre { padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.tech { margin-top: 56px; border-top: 2px solid var(--rule); }
+@media (max-width: 600px) { h1 { font-size: 25px; } .feed li { grid-template-columns: 1fr; gap: 2px; }
+  .top nav { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; } .top nav a { white-space: nowrap; } }
 </style>
 </head>
 <body>
-<header><a class="brand" href="/">AO harness</a><span class="ro">read-only operator view</span>{% block nav %}{% endblock %}</header>
+<div class="top"><div class="top-in"><a class="brand" href="/">AO harness</a>{% block nav %}{% endblock %}</div></div>
 <main>{% block body %}{% endblock %}</main>
 </body>
 </html>

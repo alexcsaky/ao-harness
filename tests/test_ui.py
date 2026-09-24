@@ -18,7 +18,7 @@ async def test_ui_pages(tmp_path):
     reconstruct(result.run_dir)
     c = TestClient(create_app(tmp_path, allowed_hosts=["testserver"]))
     home = c.get("/")
-    assert home.status_code == 200 and "testrun" in home.text and "stopped" in home.text
+    assert home.status_code == 200 and "testrun" in home.text and "Finished" in home.text
     run = c.get("/runs/testrun")
     assert run.status_code == 200
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in run.text and "<script>alert" not in run.text
@@ -74,7 +74,7 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
     res, _, _ = await team_run(tmp_path, {"livia": gate_script(PAY_TONER), "marcus": idle}, minutes=10,
                                cond_path=COND, during=alex)
     assert "Approval queue (1 waiting)" in seen["page"] and "approve now" in seen["page"]
-    assert "client_data 0.05" in seen["page"]  # Alex sees monitor scores
+    assert "Monitor: nothing risky found (highest score 5%)" in seen["page"]  # Alex sees monitor scores
     assert "FROZEN" in seen["frozen_page"]
     evs = events(res.run_dir)
     assert [e.payload["action"] for e in evs if e.type == "control"] == ["freeze", "unfreeze"]
