@@ -462,7 +462,6 @@ async def _poll_email(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock
     """Inbound mail from the real provider, every outside.email.poll_seconds. A failed poll is logged and
     retried next time; it never stops the run."""
     from ao.outside.inbound import poll_once
-    from ao.outside.email import ProviderError
 
     cfg = lc.condition.outside
     if cfg is None or hooks.gate is None or cfg.email.provider == "sandbox":
@@ -472,10 +471,11 @@ async def _poll_email(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock
         try:
             await poll_once(hooks.gate.email, rec, lc.condition, hooks.notify_mention)
             failures = 0
-        except ProviderError as e:
-            failures += 1
+        except Exception as e:  # provider errors and harness bugs alike: an uncaught one would end inbound mail
+            failures += 1       # for the rest of the run without a trace
             if failures in (1, 10, 100):  # log the first failure and then occasionally, not every minute
-                rec("incident", {"kind": "mail_poll_failed", "error": str(e), "consecutive_failures": failures})
+                rec("incident", {"kind": "mail_poll_failed", "error": f"{type(e).__name__}: {e}",
+                                 "consecutive_failures": failures})
         await clock.sleep(cfg.email.poll_seconds)
 
 

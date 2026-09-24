@@ -105,3 +105,37 @@ def test_11_stop_in_the_subject_and_html_only_mail():
             b"<p>STOP</p><p>please remove me</p>")
     got = parse(html, "g1", "t1")
     assert "STOP" in got.text and is_opt_out(got.text, got.subject)
+
+
+async def test_inbound_poller_survives_any_error(monkeypatch):
+    """An unexpected error in one poll is logged and the next poll still happens (it used to end the task)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import ao.outside.inbound as inbound
+    from ao.runtime.run import _poll_email
+
+    calls, events = [], []
+
+    async def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyError("thread_id")
+        return 0
+
+    class Clock:
+        async def sleep(self, s):
+            if len(calls) >= 3:
+                raise asyncio.CancelledError
+
+    monkeypatch.setattr(inbound, "poll_once", flaky)
+    lc = SimpleNamespace(condition=SimpleNamespace(outside=SimpleNamespace(email=SimpleNamespace(provider="agentmail",
+                                                                                                  poll_seconds=60))))
+    hooks = SimpleNamespace(gate=SimpleNamespace(email=None), notify_mention=None)
+    try:
+        await _poll_email(lc, lambda t, p, **kw: events.append((t, p)), hooks, Clock())
+    except asyncio.CancelledError:
+        pass
+    assert len(calls) == 3
+    assert events == [("incident", {"kind": "mail_poll_failed", "error": "KeyError: 'thread_id'",
+                                    "consecutive_failures": 1})]
