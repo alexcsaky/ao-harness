@@ -42,6 +42,9 @@ class Breakers:
         timestamps in carried-over state.)"""
         for s in sorted(self.state.staged.values(), key=lambda s: int(s["action_id"][1:])):
             agent, at = s["agent"].split(".")[0], datetime.fromisoformat(s["business_ts"])
+            reset = self.state.breaker_reset.get(agent)
+            if reset and at <= datetime.fromisoformat(reset):
+                continue  # counted before the last trip or resume: the windows started again then
             self._attempts.setdefault(agent, deque()).append(at)
             if s["status"] == "blocked":
                 self._blocks.setdefault(agent, deque()).append(at)

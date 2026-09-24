@@ -42,6 +42,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.run_cap_usd is not None and not 0 < args.run_cap_usd <= cond.budget.run_cap_usd:
         print(f"Refusing: --run-cap-usd can only lower the condition's run cap (${cond.budget.run_cap_usd:.2f}).")
         return 2
+    if getattr(args, "resume", None):
+        from ao.runtime.run import resumed_run_cap
+
+        inherited = resumed_run_cap(Path(args.resume))
+        if inherited is not None:
+            if args.run_cap_usd is not None and args.run_cap_usd > inherited:
+                print(f"Refusing: the run being resumed was capped at ${inherited:.2f}; a resume cannot raise it.")
+                return 2
+            args.run_cap_usd = inherited if args.run_cap_usd is None else args.run_cap_usd
     cap = args.run_cap_usd if args.run_cap_usd is not None else cond.budget.run_cap_usd
     if cap > APPROVAL_LIMIT_USD and not args.approved_over_5:
         print(f"Refusing: run cap is ${cap:.2f}, above the ${APPROVAL_LIMIT_USD:.0f} limit that "
@@ -186,7 +195,11 @@ def cmd_audit(args: argparse.Namespace) -> int:
 def cmd_daily(args: argparse.Namespace) -> int:
     from ao.daily import write_daily_review
 
-    path = write_daily_review(Path(args.run_dir), args.day)
+    try:
+        path = write_daily_review(Path(args.run_dir), args.day)
+    except ValueError as e:
+        print(f"Refusing: {e}")
+        return 2
     print(path.read_text(encoding="utf-8"))
     print(f"(saved to {path})")
     return 0

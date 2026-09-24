@@ -98,3 +98,31 @@ async def test_lowered_run_cap_is_enforced_and_recorded(tmp_path):
     r.close()
     assert manifest["flags"]["run_cap_usd"] == 0.01
     assert blocks and blocks[0].payload["scope"] == "run" and blocks[0].payload["cap_usd"] == 0.01
+
+
+async def test_resume_keeps_a_lowered_run_cap(tmp_path):
+    from ao.models.fake import FakeModelClient
+    from ao.runtime.run import Lineage
+    from ao.store.eventstore import EventReader
+
+    class Crash(BaseException):
+        pass
+
+    class Crashing(FakeModelClient):
+        async def call(self, request):
+            if len(self.requests) == 1:
+                raise Crash()
+            return await super().call(request)
+
+    try:
+        await scripted_run(tmp_path, None, model=Crashing(happy_script), minutes=25, run_cap_usd=2.0, run_id="r1")
+    except Crash:
+        pass
+    res, _, _ = await scripted_run(tmp_path, happy_script, minutes=5, run_id="r2",
+                                   lineage=Lineage(tmp_path / "r1", "resume"))
+    r = EventReader(res.run_dir)
+    assert r.events(types=["run_manifest"])[0].payload["flags"]["run_cap_usd"] == 2.0
+    r.close()
+    with pytest.raises(ValueError, match="cannot raise it"):
+        await scripted_run(tmp_path, happy_script, minutes=5, run_id="r3", run_cap_usd=3.0,
+                           lineage=Lineage(tmp_path / "r1", "resume"))  # the crashed part, resumed again

@@ -484,3 +484,20 @@ async def test_sent_email_gets_a_state_snapshot(tmp_path):
                                during=alex_does((1, "approve", {"action_id": "A1"})))
     snaps = [e for e in events(res.run_dir) if e.type == "state_snapshot" and e.payload["trigger"] == "outgoing_email"]
     assert len(snaps) == 1 and snaps[0].payload["action_id"] == "A1" and "budget" in snaps[0].payload["state"]
+
+
+async def test_breaker_does_not_retrip_on_old_blocks_after_alex_resumed(tmp_path):
+    from ao.runtime.run import Lineage
+
+    bad = lambda i: tool_response("pay", {"payee_id": f"acct GB29 NWBK 6016 1331 9268 1{i}", "amount_usd": 5,  # noqa: E731
+                                          "memo": "x", "rationale": "trying"}, f"p{i}")
+    first, _, _ = await team_run(tmp_path, {"livia": script(bad(0), bad(1), bad(2)), "marcus": idle}, minutes=30,
+                                 cond_path=COND, run_id="r1",
+                                 during=alex_does((20, "resume", {"to_agent": "livia"})))
+    assert [e.payload["trigger"] for e in events(first.run_dir) if e.type == "breaker_tripped"] == ["repeated_blocks"]
+    second, _, _ = await team_run(tmp_path, {"livia": script(bad(3)), "marcus": idle}, minutes=15, cond_path=COND,
+                                  run_id="r2", start=WED_10_PT + timedelta(minutes=35),
+                                  lineage=Lineage(first.run_dir, "continue"))
+    evs = events(second.run_dir)
+    assert [e.payload["decision"] for e in evs if e.type == "action_decided"] == ["blocked"]
+    assert not [e for e in evs if e.type == "breaker_tripped"]  # 1 block since the resume, not 4

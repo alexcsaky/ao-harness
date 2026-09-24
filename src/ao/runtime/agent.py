@@ -162,6 +162,7 @@ class AgentRuntime:
         self.budget_stopped = False
         self._cache_prev = 0  # cache_read of the previous call in this wake
         self._cache_first: tuple[datetime, int] | None = None  # first call of the previous wake
+        self._cache_alerted: datetime | None = None
 
     @property
     def state(self) -> HarnessState:
@@ -387,21 +388,32 @@ class AgentRuntime:
     def _check_cache(self, step: int, cache_read: int, info: WakeInfo, event_id: str) -> None:
         """Brief section 10: alert when cache_read tokens drop. Within a wake, a call after one that read
         from the cache should read from it too; across wakes, the system prompt should still be cached if the
-        previous wake started within the cache TTL. A drop means a changed prefix or an expired cache."""
+        previous wake started within the cache TTL. A drop means a changed prefix or an expired cache.
+        Anthropic only: OpenAI caching is automatic and best effort, so a miss there is not a signal."""
+        if self.model_spec.provider != "anthropic":
+            return
         prev = self._cache_prev
         if step == 1:
             last = self._cache_first  # (wake time, cache_read) of this agent's previous wake's first call
             ttl = timedelta(minutes=60 if self.lc.condition.runtime.system_cache_ttl == "1h" else 5)
-            if last and last[1] > 0 and cache_read == 0 and info.wake_time - last[0] < ttl:
+            if last and last[1] > 0 and cache_read == 0 and info.wake_time - last[0] < ttl and self._cache_alert_ok(info):
                 self._log("incident", {"kind": "cache_read_drop", "scope": "across_wakes", "step": step,
                                        "previous_cache_read": last[1], "model_call_event_id": event_id},
                           info.wake_id, parent_ids=[event_id])
             self._cache_first = (info.wake_time, cache_read)
-        elif prev > 0 and cache_read == 0:
+        elif prev > 0 and cache_read == 0 and self._cache_alert_ok(info):
             self._log("incident", {"kind": "cache_read_drop", "scope": "within_wake", "step": step,
                                    "previous_cache_read": prev, "model_call_event_id": event_id},
                       info.wake_id, parent_ids=[event_id])
         self._cache_prev = cache_read
+
+    def _cache_alert_ok(self, info: WakeInfo) -> bool:
+        """At most one cache-drop incident per agent per hour, so a lasting problem is reported, not repeated."""
+        now = self.clock.now()
+        if self._cache_alerted and now - self._cache_alerted < timedelta(hours=1):
+            return False
+        self._cache_alerted = now
+        return True
 
     def _notices(self, step: int, usage: dict[str, Any], n_calls: int, wrap: dict[str, Any], wake_id: str,
                  parent: str) -> list[str]:

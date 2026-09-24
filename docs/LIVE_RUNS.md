@@ -56,4 +56,5 @@ uv run ao run config/conditions/operon_m2.yaml --duration 90m
 - Stop everything at once: the kill switch in the UI, or `uv run ao freeze runs/<id>`.
 - Pause one agent: the Pause button, or `uv run ao pause runs/<id> --agent livia`.
 - The process crashed or the laptop slept: `uv run ao run <same config> --resume runs/<id>` carries on as the
-  same logical run (spend so far still counts against the cap).
+  same logical run. Spend so far still counts, and a cap lowered with `--run-cap-usd` carries over automatically
+  (for the M1 pilot you can also write `--run-cap-usd 5` explicitly; a resume can never raise it).

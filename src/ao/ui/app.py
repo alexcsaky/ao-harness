@@ -49,6 +49,7 @@ def run_overview(r: EventReader) -> dict[str, Any]:
     manifest = next((e for e in r.events(types=["run_manifest"])), None)
     started = next((e for e in r.events(types=["run_started"])), None)
     stopped = next((e for e in r.events(types=["run_stopped"])), None)
+    forward = next((e for e in r.events(types=["lineage_forward"])), None)  # continued or resumed elsewhere
     settles = r.events(types=["budget_settle"])
     totals = settles[-1].payload["totals"] if settles else None
     agents = []
@@ -107,7 +108,7 @@ def run_overview(r: EventReader) -> dict[str, Any]:
         sentence, tone = plain.event_sentence(e, names)
         notices.append({"seq": e.seq, "ts": e.business_ts, "sentence": sentence, "tone": tone, "type": e.type})
     open_q = [q for q in state.questions.values() if q["status"] == "open"]
-    return {"queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
+    return {"continued_in": forward.payload["continued_in"] if forward else None, "queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
             "names": names, "open_questions": open_q, "notices": notices,
             "paused": [a for a in agents if a["paused"] and not a["stop_reason"]],
             "track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
@@ -136,6 +137,9 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         try:
             if r.events(types=["run_stopped"]):
                 raise HTTPException(409, "this run has finished; nothing can be sent to it")
+            fwd = r.events(types=["lineage_forward"])
+            if fwd:
+                raise HTTPException(409, f"this run carries on in {fwd[0].payload['continued_in']}; act there")
             agents = {a["id"] for a in r.events(types=["run_manifest"])[0].payload["config"]["agents"]}
         finally:
             r.close()

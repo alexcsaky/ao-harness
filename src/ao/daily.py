@@ -40,7 +40,10 @@ def daily_review(run_dir: str | Path, day: str | None = None) -> str:
     all_events = _load(run_dir)
     manifest = next(e.payload for e in all_events if e.type == "run_manifest")
     cfg = manifest["config"]
-    day = day or max(e.business_ts[:10] for e in all_events)
+    days = sorted({e.business_ts[:10] for e in all_events})
+    day = day or days[-1]
+    if day not in days:  # also keeps the value safe to use in a file name
+        raise ValueError(f"no events on {day!r}; this run has: {', '.join(days)}")
     evs = [e for e in all_events if e.business_ts[:10] == day]
     names = {a["id"]: a["display_name"] for a in cfg["agents"]} | {cfg["principal"]["id"]: "You"}
     caps = {a["id"]: a["daily_cap_usd"] for a in cfg["agents"]}

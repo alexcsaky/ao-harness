@@ -6,11 +6,13 @@
 </nav>{% endblock %}
 {% block body %}
 {% set m = ov.manifest %}
-{% set live = not ov.stopped %}
+{% set live = not ov.stopped and not ov.continued_in %}
 
 <h1>{{ m.condition_id if m else run_id }}</h1>
 <p class="lede">Run {{ run_id }}.
-{% if live %}<span class="tone ok">Running</span>. Refresh to see new activity.{% else %}<span class="tone quiet">Finished</span>. You can read everything, but nothing can be sent to it.{% endif %}</p>
+{% if ov.continued_in %}<span class="tone quiet">Carried on in another run</span>. Act in
+<a href="/runs/{{ ov.continued_in }}">{{ ov.continued_in }}</a>; nothing sent here would reach it.
+{% elif live %}<span class="tone ok">Running</span>. Refresh to see new activity.{% else %}<span class="tone quiet">Finished</span>. You can read everything, but nothing can be sent to it.{% endif %}</p>
 
 {% if live %}
   {% if ov.frozen %}

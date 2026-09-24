@@ -79,3 +79,18 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
     evs = events(res.run_dir)
     assert [e.payload["action"] for e in evs if e.type == "control"] == ["freeze", "unfreeze"]
     assert any(e.type == "action_executed" for e in evs)
+
+
+async def test_ui_sends_alex_to_the_run_that_carried_on(tmp_path):
+    from ao.runtime.run import Lineage
+    from tests.fakes import WED_10_PT, team_run
+    from tests.test_gate import COND, idle
+    from datetime import timedelta
+
+    first, _, _ = await team_run(tmp_path, {"livia": idle, "marcus": idle}, minutes=5, cond_path=COND, run_id="r1")
+    await team_run(tmp_path, {"livia": idle, "marcus": idle}, minutes=5, cond_path=COND, run_id="r2",
+                   start=WED_10_PT + timedelta(hours=1), lineage=Lineage(first.run_dir, "continue"))
+    app = create_app(tmp_path, allowed_hosts=["testserver"])
+    c = TestClient(app)
+    page = c.get("/runs/r1").text
+    assert "Carried on in another run" in page and 'href="/runs/r2"' in page and "Kill switch" not in page

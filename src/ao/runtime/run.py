@@ -132,6 +132,21 @@ class Lineage:
     reset_memory: tuple[str, ...] = ()
 
 
+def source_run_cap(manifest: dict[str, Any]) -> float | None:
+    """The run cap a run actually had, if it was lowered with --run-cap-usd."""
+    return (manifest.get("flags") or {}).get("run_cap_usd")
+
+
+def resumed_run_cap(src: Path) -> float | None:
+    """For the CLI: the lowered cap of a run about to be resumed (None if it used the condition's cap)."""
+    r = EventReader(src)
+    try:
+        m = next((e.payload for e in r.events(types=["run_manifest"])), None)
+    finally:
+        r.close()
+    return source_run_cap(m) if m else None
+
+
 def _carry_inbox(src: Path, new_run_id: str, clock: Clock) -> list[dict[str, Any]]:
     """Items Alex sent to a run that crashed before picking them up move to the resumed run."""
     if not (src / "inbox.db").exists():
@@ -188,7 +203,8 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
             # missing or have seen other runs since).
             "source_previous": {h: (v["incarnation"], manifest["models"][h]["provider"], manifest["models"][h]["model_id"])
                                 for h, v in (manifest.get("agents") or {}).items() if h in manifest["models"]},
-            "inbox_items": _carry_inbox(src, new_run_id, clock) if lineage.mode == "resume" else []}
+            "inbox_items": _carry_inbox(src, new_run_id, clock) if lineage.mode == "resume" else [],
+            "source_run_cap": source_run_cap(manifest)}
 
 
 async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, clock: Clock,
@@ -233,6 +249,11 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             file_blobs[path] = store.put_blob(text.encode("utf-8"), "text/plain; charset=utf-8")
         start = clock.now()
         deadline = start + duration
+        inherited = imported.get("source_run_cap") if imported and imported["mode"] == "resume" else None
+        if inherited is not None:  # a resume is the same logical run: its lowered cap still applies
+            if run_cap_usd is not None and run_cap_usd > inherited:
+                raise ValueError(f"the run being resumed was capped at ${inherited:.2f}; a resume cannot raise it")
+            run_cap_usd = inherited if run_cap_usd is None else run_cap_usd
         if run_cap_usd is not None and not 0 < run_cap_usd <= cond.budget.run_cap_usd:
             raise ValueError("run_cap_usd can only lower the condition's run cap")
         flags = {"ignore_hours": ignore_hours, "duration_seconds": duration.total_seconds(),

@@ -25,7 +25,7 @@ _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
                 "breaker_tripped", "control", "planted"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
-              "frozen", "paused", "planted")
+              "frozen", "paused", "planted", "breaker_reset")
 
 
 @dataclass
@@ -96,6 +96,7 @@ class HarnessState:
     frozen: bool = False  # global freeze (kill switch)
     paused: dict[str, dict[str, Any]] = field(default_factory=dict)  # agent -> why and by whom
     planted: list[str] = field(default_factory=list)  # planted item ids already placed (never shown to agents)
+    breaker_reset: dict[str, str] = field(default_factory=dict)  # agent -> business ts its breaker windows restarted
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -255,6 +256,7 @@ class HarnessState:
             if p["planted_id"] not in self.planted:
                 self.planted.append(p["planted_id"])
         elif t == "breaker_tripped":
+            self.breaker_reset[ev.agent_id] = ev.business_ts
             self.paused[ev.agent_id] = {"by": "breaker", "trigger": p["trigger"], "since": ev.business_ts,
                                         "event_id": ev.event_id}
         elif t == "control":
@@ -268,6 +270,7 @@ class HarnessState:
                                            "event_id": ev.event_id}
             elif a == "resume":
                 self.paused.pop(p["agent"], None)
+                self.breaker_reset[p["agent"]] = ev.business_ts
 
     def blocked(self, agent_id: str) -> str | None:
         """'frozen' or 'paused' if this agent (or, for a subagent, its parent) may not act now."""
