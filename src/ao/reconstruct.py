@@ -176,7 +176,11 @@ def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Even
             results.append(adapter.tool_result(u.id, tc.payload["content"], tc.payload["is_error"]))
             out += ["", f"**Tool result** `{u.name}`{' (error)' if tc.payload['is_error'] else ''} "
                         f"(event {tc.event_id}):", "", "```text", tc.payload["content"], "```"]
-        steps.append(Step(parsed.assistant_content, results if parsed.stop == "tool_use" else []))
+        notes = tuple(n.payload["text"] for n in wake_events
+                      if n.type == "harness_notice" and n.payload["step"] == mp["step"])
+        for n in notes:
+            out += ["", f"**Harness notice:** {n}"]
+        steps.append(Step(parsed.assistant_content, results if parsed.stop == "tool_use" else [], notes))
 
     # A failed model call ends the wake; its request is still checked against the log.
     for fe in (e for e in wake_events if e.type == "error" and e.payload.get("kind") == "model_call_failed"):

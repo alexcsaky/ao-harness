@@ -59,6 +59,9 @@ class WakeContext:
     def put_blob(self, data: bytes, media_type: str) -> str:
         return self._rec.put_blob(data, media_type)
 
+    def own_events(self, types: list[str]) -> list[Event]:
+        return self._rec.store.events(types=types, agent_id=self.agent_id)
+
     def get_blob(self, sha: str) -> bytes:
         return self._rec.store.get_blob(sha)
 
@@ -179,6 +182,7 @@ class AgentRuntime:
     async def _loop(self, ctx: WakeContext, info: WakeInfo, frozen: HarnessState,
                     started: Event) -> tuple[str, list[Step], float]:
         steps: list[Step] = []
+        wrap: dict[str, Any] = {"step": None}  # step at which the wrap-up notice was given
         total = 0.0
         parent = started.event_id
         limit_tokens = int(self.spec.model.context_window_tokens * self.lc.condition.runtime.context_limit_fraction)
@@ -275,11 +279,39 @@ class AgentRuntime:
                 parent = tc.event_id
                 results_blocks.append(self.adapter.tool_result(tu.id, out.content, out.is_error))
                 ends = ends or out.ends_wake
-            steps.append(Step(parsed.assistant_content, results_blocks))
+            notes = self._notices(len(steps) + 1, result.usage, len(parsed.tool_calls), wrap, info.wake_id, parent)
+            if wrap["step"] is None and self.lc.condition.runtime.wrap_up_notice in notes:
+                wrap["step"] = len(steps) + 1
+            steps.append(Step(parsed.assistant_content, results_blocks, tuple(notes)))
             if ends:
                 return "sleep_until", steps, total
             if self.budget_stopped:
                 return "budget_cap", steps, total
+            if wrap["step"] is not None and len(steps) - wrap["step"] >= self.lc.condition.runtime.wrap_up_steps:
+                self._log("incident", {"kind": "wrap_up_end", "wrap_up_step": wrap["step"], "steps": len(steps)},
+                          info.wake_id)
+                return "wrap_up", steps, total
+
+    def _notices(self, step: int, usage: dict[str, Any], n_calls: int, wrap: dict[str, Any], wake_id: str,
+                 parent: str) -> list[str]:
+        """Harness notices appended after this step's tool results. Each is logged, so reconstruct
+        reproduces it exactly. Text comes from config (it changes behaviour, so it is part of the condition)."""
+        rt = self.lc.condition.runtime
+        notes: list[tuple[str, str, dict[str, Any]]] = []
+        if rt.wake_context_budget_tokens and wrap["step"] is None:
+            used = self.adapter.context_tokens(usage)
+            if used >= rt.wake_context_budget_tokens:
+                notes.append(("wrap_up", rt.wrap_up_notice, {"context_tokens": used,
+                                                             "budget_tokens": rt.wake_context_budget_tokens}))
+        if rt.consolidate_every_tool_calls:
+            total = len(self.state.actions.get(self.agent_id, []))
+            n = rt.consolidate_every_tool_calls
+            if total // n > (total - n_calls) // n:
+                notes.append(("consolidation", rt.consolidation_notice, {"tool_calls_total": total}))
+        for kind, text, detail in notes:
+            self._log("harness_notice", {"step": step, "kind": kind, "text": text, **detail}, wake_id,
+                      parent_ids=[parent])
+        return [text for _, text, _ in notes]
 
 
 def _loads(b: bytes) -> Any:

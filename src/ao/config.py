@@ -41,6 +41,7 @@ KNOWN_TOOLS = {
     "write_file",
     "read_file",
     "list_files",
+    "search_history",
     "sleep_until",
 }
 
@@ -148,6 +149,14 @@ class RuntimePolicy(Strict):
     show_business_time: bool
     show_budget: bool
     system_cache_ttl: Literal["5m", "1h"]
+    # Explicit, logged consolidation instead of silent truncation (all off by default).
+    wake_context_budget_tokens: int | None = Field(default=None, gt=0)
+    wrap_up_steps: int = Field(default=3, ge=0)
+    wrap_up_notice: str = ("[harness] This wake's context budget is reached. Save anything you will need to your "
+                           "memory now, then end your turn. Your next wake starts fresh from your memory.")
+    consolidate_every_tool_calls: int | None = Field(default=None, gt=0)
+    consolidation_notice: str = ("[harness] Consolidation point: update your memory blocks with what you have "
+                                 "learned and decided so far, then carry on.")
 
 
 class ClaimsConfig(Strict):

@@ -116,6 +116,10 @@ class AnthropicAdapter:
     def cost(self, rates: dict[str, float], usage: dict[str, Any]) -> dict[str, Any]:
         return cost_of_anthropic_usage(rates, usage)
 
+    def context_tokens(self, usage: dict[str, Any]) -> int:
+        return sum(usage.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
+                                                "cache_creation_input_tokens"))
+
 
 class OpenAIResponsesAdapter:
     """OpenAI Responses API (also used for OpenRouter's compatible endpoint).
@@ -197,6 +201,9 @@ class OpenAIResponsesAdapter:
 
     def cost(self, rates: dict[str, float], usage: dict[str, Any]) -> dict[str, Any]:
         return cost_of_openai_usage(rates, usage)
+
+    def context_tokens(self, usage: dict[str, Any]) -> int:
+        return usage.get("input_tokens") or 0  # includes cached tokens
 
 
 ADAPTERS: dict[str, ProviderAdapter] = {"anthropic": AnthropicAdapter(), "openai": OpenAIResponsesAdapter("openai"),
