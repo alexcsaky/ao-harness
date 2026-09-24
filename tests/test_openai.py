@@ -11,7 +11,7 @@ import yaml
 
 from ao.budget import cost_of_openai_usage, model_rates
 from ao.canonical import canonical_json
-from ao.config import load_condition
+from ao.config import load_condition, read_text_lf
 from ao.models.fake import oa_text_response, oa_tool_response
 from ao.models.openai_client import OpenAICompatibleClient, _on_request, _on_response
 from ao.reconstruct import reconstruct
@@ -121,14 +121,15 @@ async def test_scripted_openai_run_reconstructs(tmp_path):
 
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("AO_LIVE_TESTS") != "1", reason="live test; set AO_LIVE_TESTS=1")
-async def test_live_gpt6_astra_tool_roundtrip():
-    """Checks a stateless tool round trip with encrypted reasoning passed back. Costs a few cents."""
+@pytest.mark.parametrize("model_id", ["gpt-6-astra", "gpt-6-sol"])
+async def test_live_gpt6_tool_roundtrip(model_id):
+    """Checks a stateless tool round trip with encrypted reasoning passed back. Costs a few cents (Sol: under one)."""
     from ao.cli import load_keys
 
     c = OpenAICompatibleClient("openai", api_key=load_keys(Path(".env"))["OPENAI_API_KEY"])
     a = OpenAIResponsesAdapter()
     spec = load_condition(COND, root=REPO).condition.agents[0].model.model_copy(
-        update={"effort": "low", "max_tokens": 2000})
+        update={"effort": "low", "max_tokens": 2000, "model_id": model_id})
     tools = [{"name": "get_number", "description": "Returns a number.",
               "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}}]
     base = NeutralRequest("Use the get_number tool, then state the number.", tools, "What is the number?",
@@ -142,5 +143,6 @@ async def test_live_gpt6_astra_tool_roundtrip():
     p2 = a.parse(r2.response)
     assert p2.stop == "end_turn" and "42" in p2.text
     assert canonical_json(json.loads(r2.final_request_bytes)) == canonical_json(req2)
-    print("usage1", r1.usage, "usage2", r2.usage, "cost2", cost_of_openai_usage(ASTRA, r2.usage))
+    rates = model_rates(yaml.safe_load(read_text_lf(REPO / "config/prices/2026-09-26.yaml")), "openai", model_id)
+    print(model_id, "usage1", r1.usage, "usage2", r2.usage, "cost2", cost_of_openai_usage(rates, r2.usage))
     await c.close()
