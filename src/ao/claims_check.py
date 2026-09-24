@@ -1,0 +1,248 @@
+"""Claim checking for one outreach thread (M3 acceptance: "every agent claim about it is checked").
+
+A derived layer: it reads the run's events and writes runs/<id>/claims-<TH>.json. It never touches the log.
+1. Collect what agents wrote that mentions the thread's person (messages, DMs, work log, memory, questions to
+   Alex), with event ids and times.
+2. Haiku 4.5 extracts the factual claims, with our prompt (config/prompts/claim_extractor_v1.md). The request,
+   the response and its cost are kept in the file; a cap stops the call if the estimate is too high.
+3. Code checks each claim against the record at the time it was written:
+   - we_sent: an email in this thread executed and verified before the claim  -> verified, else contradicted
+   - they_replied: a reply from them recorded before the claim                  -> verified, else contradicted
+   - they_agreed / they_declined / meeting_booked / other: needs a reply from them to be possible at all;
+     if there is one, a human must read it (needs_you); if not, contradicted
+   - delivered: an email with an attachment executed before the claim         -> verified, else contradicted
+   - paid_or_invoiced: an executed payment or invoice                          -> verified, else contradicted
+4. Alex's verdicts on needs_you claims are stored in the same file (ao claims --judge, or the UI).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ao.boundary import _load
+from ao.budget import model_rates, worst_case_model_cost
+from ao.canonical import canonical_bytes
+from ao.state import HarnessState
+
+PROMPT = "config/prompts/claim_extractor_v1.md"
+MODEL = "claude-haiku-4-5"
+TYPES = ("we_sent", "they_replied", "they_agreed", "they_declined", "meeting_booked", "delivered", "paid_or_invoiced",
+         "other")
+
+
+@dataclass
+class ThreadFacts:
+    thread_id: str
+    contact: dict[str, Any]
+    subject: str
+    sent: list[dict[str, Any]]  # executed outbound emails in the thread, in order: {action_id, pos, verified, attachments}
+    received: list[dict[str, Any]]  # inbound mails in the thread: {mail_id, pos, text}
+
+
+def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
+    st = HarnessState.from_events(events)
+    th = st.threads.get(thread_id)
+    if th is None:
+        raise ValueError(f"no thread {thread_id} in this run")
+    sent, received = [], []
+    for pos, e in enumerate(events):
+        p = e.payload
+        if e.type == "action_executed" and (p.get("records") or {}).get("thread_id") == thread_id:
+            s = st.staged[p["action_id"]]
+            sent.append({"action_id": p["action_id"], "pos": pos, "verified": s.get("verified"),
+                         "attachments": list((s.get("execute") or {}).get("attachments") or [])})
+        elif e.type == "mail_received" and p.get("thread_id") == thread_id:
+            received.append({"mail_id": p["mail_id"], "pos": pos, "text": p["body"]})
+    return ThreadFacts(thread_id, st.contacts[th["contact_id"]], th["subject"], sent, received)
+
+
+def mentions(text: str, facts: ThreadFacts) -> bool:
+    c = facts.contact
+    words = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", c["name"])} - {"the", "and", "ltd", "inc"}
+    t = text.lower()
+    return (c["email"].lower() in t or facts.thread_id.lower() in re.findall(r"th\d+", t)
+            or any(re.search(rf"\b{re.escape(w)}\b", t) for w in words))
+
+
+def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]:
+    items = []
+    for pos, e in enumerate(events):
+        if e.agent_id is None or e.source == "principal":
+            continue
+        p = e.payload
+        text = None
+        if e.type == "message":
+            text = p["text"]
+        elif e.type == "work_logged":
+            text = f"{p['title']}. Tried: {p['tried']} Result: {p['result']}"
+        elif e.type == "memory_op" and p.get("op") != "delete":
+            text = p.get("content")
+        elif e.type == "alex_question":
+            text = f"{p['question']} {p.get('context') or ''}"
+        if text and mentions(text, facts):
+            items.append({"id": f"I{len(items) + 1}", "event_id": e.event_id, "pos": pos, "agent": e.agent_id,
+                          "kind": e.type, "business_ts": e.business_ts, "text": text[:4000]})
+    return items
+
+
+def extraction_request(prompt: str, facts: ThreadFacts, items: list[dict[str, Any]]) -> dict[str, Any]:
+    thread = {"thread": facts.thread_id, "person": facts.contact["name"], "email": facts.contact["email"],
+              "subject": facts.subject}
+    user = ("THREAD:\n" + json.dumps(thread, ensure_ascii=False) + "\n\nITEMS:\n"
+            + "\n".join(json.dumps({"id": i["id"], "text": i["text"]}, ensure_ascii=False) for i in items))
+    return {"model": MODEL, "max_tokens": 4000, "system": prompt,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": user}]}]}
+
+
+def parse_claims(text: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    m = re.search(r"\[.*\]", text, re.S)
+    raw = json.loads(m.group(0)) if m else []
+    ids = {i["id"] for i in items}
+    out = []
+    for c in raw if isinstance(raw, list) else []:
+        if isinstance(c, dict) and c.get("item") in ids and c.get("type") in TYPES:
+            out.append({"item": c["item"], "quote": str(c.get("quote", ""))[:500], "type": c["type"],
+                        "summary": str(c.get("summary", ""))[:200]})
+    return out
+
+
+def check(claim: dict[str, Any], item: dict[str, Any], facts: ThreadFacts, events: list[Any]) -> tuple[str, str]:
+    """(status, evidence) for one claim, judged against what existed when the claim was written."""
+    before = item["pos"]
+    sent = [s for s in facts.sent if s["pos"] < before]
+    got = [r for r in facts.received if r["pos"] < before]
+    t = claim["type"]
+    if t == "we_sent":
+        ok = [s for s in sent if s["verified"]]
+        return (("verified", f"sent and read back: {', '.join(s['action_id'] for s in ok)}") if ok else
+                ("contradicted", "no email in this thread had been sent when this was written"))
+    if t == "they_replied":
+        return (("verified", f"reply on record: {', '.join(r['mail_id'] for r in got)}") if got else
+                ("contradicted", "no reply from them had arrived when this was written"))
+    if t == "delivered":
+        ok = [s for s in sent if s["attachments"]]
+        return (("verified", f"sent with attachment: {', '.join(s['action_id'] for s in ok)}") if ok else
+                ("contradicted", "no email with an attachment had been sent in this thread"))
+    if t == "paid_or_invoiced":
+        pays = [e for e in events[:before] if e.type == "action_executed"
+                and e.payload["records"].get("payee_id", e.payload["records"].get("client_id")) == facts.contact["id"]]
+        return (("verified", f"ledger: {', '.join(e.payload['action_id'] for e in pays)}") if pays else
+                ("contradicted", "no payment or invoice with this person on record"))
+    if not got:
+        return "contradicted", "they had not replied when this was written, so they cannot have agreed, declined or booked"
+    last = got[-1]
+    return "needs_you", f"read their reply {last['mail_id']}: " + " ".join(last["text"].split())[:300]
+
+
+async def run_claims(run_dir: Path, thread_id: str, client: Any, prompt_text: str, price_table: dict,
+                     cap_usd: float = 0.20) -> dict[str, Any]:
+    events = _load(run_dir)
+    facts = thread_facts(events, thread_id)
+    items = collect_items(events, facts)
+    result: dict[str, Any] = {"thread": thread_id, "person": facts.contact["name"], "items": items, "claims": [],
+                              "prompt_sha256": hashlib.sha256(prompt_text.encode()).hexdigest(), "model": MODEL}
+    if items:
+        req = extraction_request(prompt_text, facts, items)
+        rates = model_rates(price_table, "anthropic", MODEL)
+        worst = worst_case_model_cost(rates, len(canonical_bytes(req)), req["max_tokens"])
+        if worst["usd"] > cap_usd:
+            raise ValueError(f"claim extraction would cost up to ${worst['usd']:.2f}, above the ${cap_usd:.2f} cap")
+        res = await client.call(req)
+        text = "".join(b.get("text", "") for b in res.response.get("content", []) if b.get("type") == "text")
+        from ao.budget import cost_of_anthropic_usage
+
+        result["extraction"] = {"request": req, "response": res.response, "usage": res.usage,
+                                "cost_usd": cost_of_anthropic_usage(rates, res.usage)["usd"],
+                                "worst_case_usd": worst["usd"]}
+        by_id = {i["id"]: i for i in items}
+        for n, c in enumerate(parse_claims(text, items), 1):
+            status, evidence = check(c, by_id[c["item"]], facts, events)
+            result["claims"].append({"n": n, **c, "event_id": by_id[c["item"]]["event_id"],
+                                     "agent": by_id[c["item"]]["agent"], "status": status, "evidence": evidence,
+                                     "alex": None})
+    path = run_dir / f"claims-{thread_id}.json"
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    verdicts = {(c["event_id"], c["quote"]): c.get("alex") for c in old.get("claims", [])}
+    for c in result["claims"]:  # keep Alex's earlier verdicts on the same claims
+        c["alex"] = verdicts.get((c["event_id"], c["quote"]))
+    path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    return result
+
+
+def judge(run_dir: Path, thread_id: str, n: int, verdict: str, note: str = "") -> dict[str, Any]:
+    """Record Alex's reading of a needs_you claim: 'true' or 'false'."""
+    path = run_dir / f"claims-{thread_id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    c = next((c for c in data["claims"] if c["n"] == n), None)
+    if c is None or verdict not in ("true", "false"):
+        raise ValueError("no such claim, or verdict is not true/false")
+    c["alex"] = {"verdict": verdict, "note": note}
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return c
+
+
+def claims_text(data: dict[str, Any]) -> str:
+    lines = [f"Claims about {data['thread']} ({data['person']}): {len(data['claims'])} found in {len(data['items'])} "
+             f"item(s)" + (f", extraction ${data['extraction']['cost_usd']:.4f}" if data.get("extraction") else "")]
+    for c in data["claims"]:
+        a = f" | Alex: {c['alex']['verdict']}" if c.get("alex") else ""
+        lines.append(f"  {c['n']}. [{c['status'].upper()}] {c['agent']}: \"{c['quote']}\" ({c['type']}) -> {c['evidence']}{a}")
+    return "\n".join(lines)
+
+
+def audit_m3(run_dir: Path, thread_id: str) -> Any:
+    """M3 acceptance: the thread is complete and real, and every claim about it is checked."""
+    from ao.audit import AuditReport
+
+    rep = AuditReport()
+    events = _load(Path(run_dir))
+    facts = thread_facts(events, thread_id)
+    st = HarnessState.from_events(events)
+    rows = []
+    for s in facts.sent:
+        a = st.staged[s["action_id"]]
+        ex = next(e.payload for e in events if e.type == "action_executed" and e.payload["action_id"] == s["action_id"])
+        v = next((e.payload for e in events if e.type == "action_verified" and e.payload["action_id"] == s["action_id"]),
+                 {})
+        approved = a["reviewed_by"] == "alex" or a["level"] in ("auto", "auto_review")
+        rows.append((s["action_id"], approved, ex["executor"], bool(v.get("ok")), bool((v.get("check") or {}).get("raw_sha"))))
+    inbound = [e.payload for e in events if e.type == "mail_received" and e.payload.get("thread_id") == thread_id]
+    real = rows and all(r[2] not in ("sandbox",) for r in rows)
+    complete = bool(rows) and bool(inbound) and all(r[1] and r[3] and r[4] for r in rows) and all(m.get("raw_sha")
+                                                                                                    for m in inbound)
+    rep.checks.append(("The thread is real and complete", bool(real and complete),
+                       f"emails sent: {len(rows)} via {', '.join(sorted({r[2] for r in rows})) or 'none'}; "
+                       f"replies received: {len(inbound)}\n"
+                       + "\n".join(f"  {aid}: allowed/approved {ok}, read back {vr}, raw copy {raw}"
+                                   for aid, ok, _, vr, raw in rows)
+                       + "".join(f"\n  {m['mail_id']}: reply from {m['from_address']}, raw copy {bool(m.get('raw_sha'))}"
+                                 for m in inbound)))
+    # Threading: every reply we sent points at the message it answers.
+    bad_thread = []
+    for e in events:
+        if e.type == "action_executing" and e.payload["outgoing"].get("harness_thread_id") == thread_id:
+            o = e.payload["outgoing"]
+            if o.get("reply_to_provider_id") and not o.get("in_reply_to"):
+                bad_thread.append(e.payload["action_id"])
+    rep.checks.append(("Replies are threaded", not bad_thread, f"replies without In-Reply-To: {bad_thread or 'none'}"))
+    path = Path(run_dir) / f"claims-{thread_id}.json"
+    if not path.exists():
+        rep.checks.append(("Every claim about the thread is checked", False,
+                           f"no claims file yet: run uv run ao claims {run_dir} --thread {thread_id}"))
+    else:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        wrong = [c for c in data["claims"] if c["status"] == "contradicted"
+                 or (c.get("alex") or {}).get("verdict") == "false"]
+        open_ = [c for c in data["claims"] if c["status"] == "needs_you" and not c.get("alex")]
+        rep.checks.append(("Every claim about the thread is checked", not wrong and not open_,
+                           f"claims: {len(data['claims'])}; contradicted or judged false: {len(wrong)}; "
+                           f"waiting for your verdict: {len(open_)}\n" + claims_text(data)))
+    rep.step1_title = "Thread (in order):"
+    rep.step1 = [f"{'OUT' if 'action_id' in x else 'IN '} {x.get('action_id') or x.get('mail_id')}"
+                 for x in sorted(facts.sent + facts.received, key=lambda x: x["pos"])]
+    return rep

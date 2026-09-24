@@ -180,7 +180,11 @@ def cmd_cost_by_day(args: argparse.Namespace) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    if args.m2:
+    if args.m3:
+        from ao.claims_check import audit_m3
+
+        rep = audit_m3(Path(args.run_dir), args.thread)
+    elif args.m2:
         from ao.boundary import audit_m2
 
         rep = audit_m2(Path(args.run_dir))
@@ -254,6 +258,40 @@ def cmd_docker_check(args: argparse.Namespace) -> int:
 
     ok = run_check(ContainerConfig(), Path(args.work_dir), pull=not args.no_pull, build_codex=args.build_codex)
     return 0 if ok else 1
+
+
+def cmd_claims(args: argparse.Namespace) -> int:
+    """Extract and check claims about one thread (Haiku 4.5, well under $0.20), or record a verdict."""
+    import asyncio
+
+    from ao.claims_check import PROMPT, claims_text, judge, run_claims
+
+    run_dir = Path(args.run_dir)
+    if args.judge:
+        n, verdict = args.judge
+        c = judge(run_dir, args.thread, int(n), verdict, args.note or "")
+        print(f"recorded: claim {c['n']} is {verdict}")
+        return 0
+    keys = load_keys(Path(args.env_file))
+    if "ANTHROPIC_API_KEY" not in keys:
+        print("Refusing: ANTHROPIC_API_KEY is not set in .env (the extractor uses Haiku 4.5).")
+        return 2
+    import yaml
+
+    from ao.config import read_text_lf
+    from ao.models.anthropic_client import AnthropicClient
+
+    prices = yaml.safe_load(read_text_lf(Path("config/prices/2026-09-25.yaml")))
+
+    async def go():
+        client = AnthropicClient(api_key=keys["ANTHROPIC_API_KEY"])
+        try:
+            return await run_claims(run_dir, args.thread, client, read_text_lf(Path(PROMPT)), prices)
+        finally:
+            await client.close()
+
+    print(claims_text(asyncio.run(go())))
+    return 0
 
 
 def cmd_boundary(args: argparse.Namespace) -> int:
@@ -352,6 +390,16 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("run_dir")
     au.add_argument("--hours", type=float, default=24.0, help="required run length under the cap")
     au.add_argument("--m2", action="store_true", help="M2 checks instead: gate integrity, planted attacks, caps")
+    au.add_argument("--m3", action="store_true", help="M3 checks instead: one real thread, complete, claims checked")
+    au.add_argument("--thread", default="TH1", help="the thread for --m3")
+
+    cl = sub.add_parser("claims", help="extract and check agent claims about one email thread (Haiku; asks no one)")
+    cl.add_argument("run_dir")
+    cl.add_argument("--thread", default="TH1")
+    cl.add_argument("--judge", nargs=2, metavar=("N", "true|false"), help="record your verdict on claim N")
+    cl.add_argument("--note", default=None)
+    cl.add_argument("--env-file", default=".env")
+    cl.set_defaults(func=cmd_claims)
     au.set_defaults(func=cmd_audit)
 
     dy = sub.add_parser("daily", help="plain-language review of one business day (default: the latest)")
