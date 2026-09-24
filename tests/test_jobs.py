@@ -91,3 +91,35 @@ async def test_workspace_is_restored_in_a_continued_run(tmp_path):
     tc = next(e.payload for e in events(second.run_dir) if e.type == "tool_call")
     assert not tc["is_error"] and "42" in tc["content"]
     assert (second.run_dir / "jobs" / "J1" / "made.txt").read_text() == "42"
+
+
+async def test_symlinks_planted_by_a_job_are_never_followed(tmp_path):
+    """A command in the job container could link to a host file (e.g. .env); the harness must not read, zip or
+    write through the link."""
+    import os
+
+    import pytest
+
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("TOP SECRET")
+    try:
+        os.symlink(tmp_path / "probe-target", tmp_path / "probe-link")
+    except (OSError, NotImplementedError):
+        pytest.skip("this system does not allow creating symlinks")
+
+    link_cmd = ("python -c \"import os; os.symlink(r'" + str(secret) + "', 'leak.txt'); "
+                "os.symlink(r'" + str(tmp_path) + "', 'outdir')\"")
+    steps = [tool_response("start_job", {"title": "Link test"}, "j0"),
+             tool_response("job_exec", {"job_id": "J1", "command": link_cmd}, "j1"),
+             tool_response("job_read_file", {"job_id": "J1", "path": "leak.txt"}, "j2"),
+             tool_response("job_deliver", {"job_id": "J1", "paths": ["leak.txt"], "note": "try to leak"}, "j3"),
+             tool_response("job_write_file", {"job_id": "J1", "path": "outdir/pwned.txt", "content": "x"}, "j4")]
+    res, _, _ = await team_run(tmp_path, {"livia": script(*steps), "marcus": idle}, minutes=5, lc=job_condition(),
+                               container_backend=FakeBackend())
+    evs = events(res.run_dir)
+    tc = {e.payload["tool_use_id"]: e.payload for e in evs if e.type == "tool_call"}
+    assert tc["j2"]["is_error"] and tc["j3"]["is_error"] and tc["j4"]["is_error"]
+    assert "TOP SECRET" not in json.dumps([e.payload for e in evs])
+    assert not (tmp_path / "pwned.txt").exists()
+    manifest = [e.payload for e in evs if e.type == "job_workspace"][-1]["files"]
+    assert "leak.txt" not in manifest

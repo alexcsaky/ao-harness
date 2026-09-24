@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import posixpath
 import time
 import zipfile
@@ -83,6 +84,36 @@ def workspace_of(ctx: Any, job_id: str) -> Path:
     return ctx.containers.run_dir / "jobs" / job_id
 
 
+def contained(ws: Path, target: Path) -> bool:
+    """True if target is inside the workspace with no symlink anywhere on the way. The workspace is writable from
+    inside the job container, so an agent's command could plant a symlink to a host file (e.g. .env); the harness
+    must never read, zip or write through one."""
+    p = target
+    while p != ws:
+        if p.is_symlink():
+            return False
+        if p.parent == p:
+            return False  # reached the root without meeting the workspace
+        p = p.parent
+    try:
+        real_ws, real = ws.resolve(), target.resolve()
+    except OSError:
+        return False
+    return real == real_ws or real_ws in real.parents
+
+
+def workspace_files(ws: Path) -> list[Path]:
+    """Regular files in the workspace, never following or including symlinks."""
+    out = []
+    for root, dirs, files in os.walk(ws, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not (Path(root) / d).is_symlink())
+        for name in sorted(files):
+            f = Path(root) / name
+            if not f.is_symlink() and f.is_file():
+                out.append(f)
+    return out
+
+
 def _mine(ctx: Any, job_id: str) -> tuple[dict | None, ToolOutcome | None]:
     job = ctx.state.jobs.get(job_id)
     if job is None:
@@ -99,14 +130,13 @@ def record_workspace(ctx: Any, job_id: str, trigger: str) -> dict[str, dict[str,
     """Log what the workspace now holds; store file contents as blobs (up to MAX_STORED_FILE each)."""
     ws = workspace_of(ctx, job_id)
     files: dict[str, dict[str, Any]] = {}
-    for f in sorted(ws.rglob("*")):
-        if f.is_file():
-            rel = f.relative_to(ws).as_posix()
-            data = f.read_bytes()
-            entry = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            if len(data) <= MAX_STORED_FILE:
-                entry["blob"] = ctx.put_blob(data, "application/octet-stream")
-            files[rel] = entry
+    for f in workspace_files(ws):
+        rel = f.relative_to(ws).as_posix()
+        data = f.read_bytes()
+        entry = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        if len(data) <= MAX_STORED_FILE:
+            entry["blob"] = ctx.put_blob(data, "application/octet-stream")
+        files[rel] = entry
     ctx.emit("job_workspace", {"job_id": job_id, "trigger": trigger, "files": files})
     return files
 
@@ -121,7 +151,8 @@ def restore_workspace(ctx: Any, job: dict) -> None:
         if entry.get("blob"):
             target = ws / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(ctx.get_blob(entry["blob"]))
+            if contained(ws, target):
+                target.write_bytes(ctx.get_blob(entry["blob"]))
 
 
 def _need_containers(ctx: Any) -> ToolOutcome | None:
@@ -153,8 +184,15 @@ async def job_write_file(args: WriteArgs, ctx: Any) -> ToolOutcome:
     if rel is None:
         return ToolOutcome("That path leaves the workspace.", is_error=True, digest="job_write_file: bad path")
     restore_workspace(ctx, job)
-    target = workspace_of(ctx, args.job_id) / rel
+    ws = workspace_of(ctx, args.job_id)
+    target = ws / rel
+    if not contained(ws, target.parent):
+        return ToolOutcome("That path goes through a link out of the workspace.", is_error=True,
+                           digest="job_write_file: link refused")
     target.parent.mkdir(parents=True, exist_ok=True)
+    if not contained(ws, target):
+        return ToolOutcome("That path goes through a link out of the workspace.", is_error=True,
+                           digest="job_write_file: link refused")
     target.write_text(args.content, encoding="utf-8", newline="\n")
     record_workspace(ctx, args.job_id, f"write {rel}")
     return ToolOutcome(f"Wrote {rel} ({len(args.content)} characters) in {args.job_id}.",
@@ -170,7 +208,7 @@ async def job_read_file(args: ReadArgs, ctx: Any) -> ToolOutcome:
     rel = safe_path(args.path)
     restore_workspace(ctx, job)
     target = workspace_of(ctx, args.job_id) / rel if rel else None
-    if target is None or not target.is_file():
+    if target is None or not contained(workspace_of(ctx, args.job_id), target) or not target.is_file():
         return ToolOutcome(f"No file {args.path} in {args.job_id}.", is_error=True, digest="job_read_file: missing")
     text = target.read_bytes()[: ctx.containers.cfg.output_chars * 4].decode("utf-8", "replace")
     shown = text[: ctx.containers.cfg.output_chars]
@@ -187,7 +225,7 @@ async def job_list_files(args: ListArgs, ctx: Any) -> ToolOutcome:
         return err
     restore_workspace(ctx, job)
     ws = workspace_of(ctx, args.job_id)
-    lines = [f"- {f.relative_to(ws).as_posix()} ({f.stat().st_size} bytes)" for f in sorted(ws.rglob("*")) if f.is_file()]
+    lines = [f"- {f.relative_to(ws).as_posix()} ({f.stat().st_size} bytes)" for f in workspace_files(ws)]
     return ToolOutcome(f"Files in {args.job_id}:\n" + ("\n".join(lines) or "(none)"), digest=f"listed {args.job_id}")
 
 
@@ -236,7 +274,7 @@ async def job_deliver(args: DeliverArgs, ctx: Any) -> ToolOutcome:
     chosen = []
     for p in args.paths:
         rel = safe_path(p)
-        if rel is None or not (ws / rel).is_file():
+        if rel is None or not contained(ws, ws / rel) or not (ws / rel).is_file():
             return ToolOutcome(f"No file {p} in {args.job_id}.", is_error=True, digest="job_deliver: missing file")
         chosen.append(rel)
     buf = io.BytesIO()
