@@ -59,6 +59,7 @@ class HarnessState:
     # Settled spend, so daily caps hold across continued/resumed runs.
     spend_day: dict[str, float] = field(default_factory=dict)
     spend_agent_day: dict[str, dict[str, float]] = field(default_factory=dict)  # agent -> day -> usd
+    claims: dict[str, dict[str, Any]] = field(default_factory=dict)  # claim_id -> claim record
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -82,6 +83,16 @@ class HarnessState:
             if ev.agent_id is not None:
                 per = self.spend_agent_day.setdefault(ev.agent_id, {})
                 per[p["day"]] = per.get(p["day"], 0.0) + p["usd"]
+        elif ev.type == "claim_made":
+            self.claims[p["claim_id"]] = {**{k: p[k] for k in ("claim_id", "kind", "key", "norm_key", "scope",
+                                                               "owner", "expires_at")},
+                                          "created_ts": ev.business_ts, "status": "active", "outcome": None}
+        elif ev.type == "claim_renewed":
+            self.claims[p["claim_id"]]["expires_at"] = p["expires_at"]
+        elif ev.type in ("claim_released", "claim_expired"):
+            c = self.claims[p["claim_id"]]
+            c["status"] = "released" if ev.type == "claim_released" else "expired"
+            c["outcome"] = p.get("outcome")
         if ev.type == "tool_call" and p["name"] == "sleep_until" and not p["is_error"]:
             self._sched(ev.agent_id)["sleep_until"] = p["detail"]["effective"]
         if ev.type == "memory_op":
@@ -121,6 +132,7 @@ class HarnessState:
             "schedule": {a: s for a, s in sorted(self.schedule.items())},
             "spend_day": dict(sorted(self.spend_day.items())),
             "spend_agent_day": {a: dict(sorted(d.items())) for a, d in sorted(self.spend_agent_day.items())},
+            "claims": {cid: dict(c) for cid, c in self.claims.items()},
         }
 
     def _import(self, st: dict[str, Any], seq: int) -> None:
@@ -143,6 +155,8 @@ class HarnessState:
             per = self.spend_agent_day.setdefault(a, {})
             for d, v in days.items():
                 per[d] = per.get(d, 0.0) + v
+        for cid, c in st.get("claims", {}).items():
+            self.claims[cid] = dict(c)
 
     @classmethod
     def from_events(cls, events: list[Event]) -> "HarnessState":
@@ -160,6 +174,9 @@ class HarnessState:
         """Team-channel messages this agent can see (the router set visible_to)."""
         msgs = [m for m in self.channel if m.channel == "team" and (agent_id in m.visible_to or "*" in m.visible_to)]
         return msgs[-limit:] if limit else []
+
+    def active_claims(self) -> list[dict[str, Any]]:
+        return [c for c in self.claims.values() if c["status"] == "active"]
 
     def visible_dms(self, agent_id: str, limit: int) -> list[ChannelMessage]:
         msgs = [m for m in self.channel if m.channel == "dm" and agent_id in (m.sender, m.to)]

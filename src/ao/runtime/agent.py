@@ -29,6 +29,7 @@ from ao.runtime.context import WakeInfo, build_request
 from ao.runtime.providers import Step, adapter_for
 from ao.state import HarnessState
 from ao.store.eventstore import Event, EventStore
+from ao.tools.claims import sweep_expired
 from ao.tools.registry import Registry
 
 LogFn = Callable[..., Event]
@@ -138,6 +139,7 @@ class AgentRuntime:
     async def wake(self, reason: str) -> None:
         now = self.clock.now()
         wake_id = str(ULID.from_datetime(now))
+        sweep_expired(self.state, now, lambda t, p: self.rec(t, p))  # stale claims are released before the agent looks
         state_seq = self.state.last_seq
         info = WakeInfo(wake_id=wake_id, reason=reason, wake_time=now, state_seq=state_seq,
                         previous_wake_seq=self.last_wake_seq)

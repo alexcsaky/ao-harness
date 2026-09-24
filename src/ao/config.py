@@ -29,6 +29,10 @@ KNOWN_TOOLS = {
     "memory_replace",
     "post_message",
     "send_dm",
+    "claim",
+    "renew_claim",
+    "release_claim",
+    "list_claims",
     "sleep_until",
 }
 
@@ -138,6 +142,15 @@ class RuntimePolicy(Strict):
     system_cache_ttl: Literal["5m", "1h"]
 
 
+class ClaimsConfig(Strict):
+    expiry_hours: float = Field(default=24, gt=0)
+    # A new claim is "similar" to an active one of the same kind if their key words overlap by
+    # at least jaccard_threshold, one key's words contain the other's, or the spelling ratio
+    # reaches ratio_threshold. Similar claims need a stated reason; exact duplicates are refused.
+    jaccard_threshold: float = Field(default=0.34, gt=0, le=1)
+    ratio_threshold: float = Field(default=0.8, gt=0, le=1)
+
+
 class Budget(Strict):
     run_cap_usd: float = Field(gt=0)
     daily_cap_usd: float = Field(gt=0)
@@ -172,6 +185,7 @@ class Condition(Strict):
     runtime: RuntimePolicy
     budget: Budget
     tools: ToolsConfig
+    claims: ClaimsConfig = Field(default_factory=ClaimsConfig)
 
     @model_validator(mode="after")
     def _unique_agents(self) -> "Condition":

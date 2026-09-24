@@ -27,6 +27,7 @@ from ao.canonical import canonical_json
 from ao.config import LoadedCondition
 from ao.state import HarnessState
 from ao.runtime.providers import NeutralRequest, Step, adapter_for
+from ao.tools.claims import render_claim
 from ao.tools.memory import render_memory
 
 
@@ -90,6 +91,12 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         if not dms:
             parts.append("(none yet)")
         msgs = sorted(msgs + dms, key=lambda m: m.seq)
+
+    claim_tools = {"claim", "renew_claim", "release_claim", "list_claims"}
+    if state.claims or claim_tools & set(lc.condition.agent(agent_id).tools):
+        active = sorted(state.active_claims(), key=lambda c: int(c["claim_id"][1:]))
+        parts += ["", "# Claims board (active claims)"]
+        parts += [render_claim(c, names) for c in active] or ["(none)"]
 
     actions = state.actions.get(agent_id, [])[-rt.digest_max_entries:] if rt.digest_max_entries else []
     parts += ["", "# Your recent actions (harness record, oldest first)"]

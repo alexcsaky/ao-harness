@@ -65,7 +65,11 @@ def verify_lineage(run_dir: str | Path) -> list[LinkCheck]:
             chk.problems.append("source run does not end with the recorded forward link/hash")
         expected = HarnessState.from_events([e for e in src_events if e.seq < lin["source_final_seq"]]).export(
             reset_memory=set(lin.get("reset_memory") or []))
-        chk.state_ok = len(imports) == 1 and hash_obj(imports[0].payload["state"]) == hash_obj(expected)
+        # Compare the fields the import has; fields added to the export format since then must
+        # be empty in the source (so an older hand-over still verifies, and nothing is hidden).
+        got = imports[0].payload["state"] if len(imports) == 1 else None
+        chk.state_ok = got is not None and all(
+            hash_obj(got[k]) == hash_obj(expected[k]) if k in got else not expected[k] for k in expected)
         if not chk.state_ok:
             chk.problems.append("imported state differs from the state re-derived from the source run")
         current = source
