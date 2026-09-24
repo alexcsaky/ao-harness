@@ -57,3 +57,23 @@ async def scripted_run(tmp_path: Path, script, *, minutes: float = 25, keys=None
                        http=http, run_id=run_id, **kw)
     await http.aclose()
     return result, model, calls
+
+
+async def team_run(tmp_path: Path, scripts: dict, *, minutes: float = 60, cond_path: str = "config/conditions/operon_m1.yaml",
+                   run_id: str = "teamrun", start=WED_10_PT, **kw):
+    """Run several agents concurrently on simulated time, one scripted fake model per agent."""
+    from ao.clock import SimClock
+
+    lc = load_condition(cond_path, root=REPO)
+    calls: list = []
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls)))
+    models = {aid: (s if isinstance(s, FakeModelClient) else FakeModelClient(s)) for aid, s in scripts.items()}
+    clock = SimClock(start)
+    try:
+        result = await run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=clock, models=models,
+                           keys={"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k"},
+                           http=http, run_id=run_id, **kw)
+    finally:
+        clock.close()
+        await http.aclose()
+    return result, models, calls

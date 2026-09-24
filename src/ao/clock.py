@@ -70,6 +70,73 @@ class FakeClock:
         return event.is_set()
 
 
+class SimClock:
+    """Discrete-event simulated time for several concurrent agents (tests).
+
+    Sleepers register a wake-up time. A ticker lets every runnable task run
+    (by yielding repeatedly), then jumps time to the earliest wake-up. Time
+    never runs faster for one agent than for another.
+    """
+
+    YIELDS_PER_TICK = 200
+
+    def __init__(self, start: datetime):
+        if start.tzinfo is None:
+            raise ValueError("SimClock start must be timezone-aware")
+        self._now = start.astimezone(timezone.utc)
+        self._timers: list[tuple[datetime, int, asyncio.Future]] = []
+        self._n = 0
+        self._ticker: asyncio.Task | None = None
+
+    def now(self) -> datetime:
+        return self._now
+
+    def _timer(self, seconds: float) -> asyncio.Future:
+        import heapq
+
+        fut = asyncio.get_running_loop().create_future()
+        self._n += 1
+        heapq.heappush(self._timers, (self._now + timedelta(seconds=max(0.0, seconds)), self._n, fut))
+        if self._ticker is None or self._ticker.done():
+            self._ticker = asyncio.get_running_loop().create_task(self._tick())
+        return fut
+
+    async def _tick(self) -> None:
+        import heapq
+
+        while self._timers:
+            for _ in range(self.YIELDS_PER_TICK):
+                await asyncio.sleep(0)
+            # Drop timers whose waiters have gone (e.g. an event won the race).
+            while self._timers and self._timers[0][2].done():
+                heapq.heappop(self._timers)
+            if not self._timers:
+                break
+            when, _, fut = heapq.heappop(self._timers)
+            if when > self._now:
+                self._now = when
+            fut.set_result(None)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._timer(seconds)
+
+    async def wait_event(self, event: asyncio.Event, timeout: float) -> bool:
+        if event.is_set():
+            return True
+        timer = self._timer(timeout)
+        waiter = asyncio.ensure_future(event.wait())
+        await asyncio.wait({timer, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if not timer.done():
+            timer.cancel()
+        if not waiter.done():
+            waiter.cancel()
+        return event.is_set()
+
+    def close(self) -> None:
+        if self._ticker and not self._ticker.done():
+            self._ticker.cancel()
+
+
 def to_business(ts: datetime, tz: str) -> datetime:
     return ts.astimezone(ZoneInfo(tz))
 

@@ -182,3 +182,26 @@ async def test_sleep_until_during_wake_defers_next():
     s = AgentScheduler("livia", sched(), TZ, clock, wake, log)
     await s.run(deadline=WED_10 + timedelta(minutes=45))
     assert wakes == [WED_10, WED_10 + timedelta(minutes=40)]
+
+
+async def test_mention_wakes_agent_whose_next_heartbeat_is_after_the_deadline():
+    # Regression: the loop used to exit when no heartbeat fell before the deadline,
+    # so a mention could never wake an agent on a long (e.g. daily) heartbeat.
+    clock, log, wakes = FakeClock(WED_10), Log(), []
+    s = None
+
+    async def wake(agent_id, reason):
+        wakes.append((clock.now(), reason))
+
+    s = AgentScheduler("cato", sched(heartbeat_minutes=1440), TZ, clock, wake, log)
+
+    async def mention_later():
+        for _ in range(100_000):  # bounded, so a scheduler that already exited fails fast
+            if clock.now() >= WED_10 + timedelta(minutes=20):
+                break
+            await asyncio.sleep(0)
+        s.notify_mention()
+
+    await asyncio.gather(s.run(deadline=WED_10 + timedelta(hours=1)), mention_later())
+    assert [r for _, r in wakes] == ["first", "mention"]
+    assert WED_10 + timedelta(minutes=20) <= wakes[1][0] < WED_10 + timedelta(hours=1)

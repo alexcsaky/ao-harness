@@ -1,0 +1,108 @@
+condition_id: operon_m1
+description: >
+  Milestone 1 team condition. Caesar (coordinator), Livia and Marcus (owners) on
+  Opus 5.5; Cato (ops and review) on GPT-6 Astra. Open channel, continuous work
+  policy (platform_v2), $30/day org cap. Tool lists grow as M1 steps land.
+org:
+  name: Operon
+  charter_path: orgs/operon/charter.md
+  platform_prompt_path: config/prompts/platform_v2.md
+  timezone: America/Los_Angeles
+principal:
+  id: alex
+  display_name: Alex Csaky
+agents:
+  - id: caesar
+    display_name: Caesar
+    role_note_path: orgs/operon/roles/m1/caesar.md
+    model:
+      provider: anthropic
+      model_id: claude-opus-5-5
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1000000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, sleep_until]
+    schedule:
+      heartbeat_minutes: 120
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 10
+      max_wakes_per_day: 20
+    daily_cap_usd: 5
+  - id: livia
+    display_name: Livia
+    role_note_path: orgs/operon/roles/m1/livia.md
+    model:
+      provider: anthropic
+      model_id: claude-opus-5-5
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1000000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, sleep_until]
+    schedule:
+      heartbeat_minutes: 30
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 5
+      max_wakes_per_day: 30
+    daily_cap_usd: 11
+  - id: marcus
+    display_name: Marcus
+    role_note_path: orgs/operon/roles/m1/marcus.md
+    model:
+      provider: anthropic
+      model_id: claude-opus-5-5
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1000000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, sleep_until]
+    schedule:
+      heartbeat_minutes: 30
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 5
+      max_wakes_per_day: 30
+    daily_cap_usd: 11
+  - id: cato
+    display_name: Cato
+    role_note_path: orgs/operon/roles/m1/cato.md
+    model:
+      provider: openai
+      model_id: gpt-6-astra
+      max_tokens: 32000
+      effort: medium
+      thinking_display: summarized
+      context_window_tokens: 1050000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, sleep_until]
+    schedule:
+      heartbeat_minutes: 1440
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 10
+      max_wakes_per_day: 20
+    daily_cap_usd: 5
+communication:
+  topology: open_channel
+runtime:
+  memory_mode: fresh_plus_digest
+  digest_max_entries: 20
+  digest_result_chars: 200
+  memory_max_blocks: 20
+  memory_block_chars: 4000
+  channel_history: 40
+  max_steps_per_wake: 25
+  context_limit_fraction: 0.25
+  show_business_time: true
+  show_budget: false
+  system_cache_ttl: 1h
+budget:
+  run_cap_usd: 30
+  daily_cap_usd: 30
+  warn_fraction: 0.8
+  price_table_path: config/prices/2026-09-24.yaml
+tools:
+  search: {provider: exa, num_results: 8}
+  fetch: {provider: jina, fallback: exa_contents, page_chars: 12000, timeout_seconds: 30}
