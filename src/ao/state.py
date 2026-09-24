@@ -63,6 +63,7 @@ class HarnessState:
     worklog: dict[str, dict[str, Any]] = field(default_factory=dict)  # W<n> -> entry
     toolkit: dict[str, dict[str, Any]] = field(default_factory=dict)  # T<n> -> item
     files: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<workspace>/<path>" -> latest version
+    subagents: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<parent>.sub<n>" -> record
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -105,6 +106,17 @@ class HarnessState:
             e["status"] = p["status"]
             e["updates"].append({"by": ev.agent_id, "note": p["note"], "status": p["status"],
                                  "business_ts": ev.business_ts})
+        elif ev.type == "subagent_spawned":
+            self.subagents[p["subagent_id"]] = {**{k: p[k] for k in ("subagent_id", "parent", "task", "tools",
+                                                                    "budget_usd")},
+                                                "status": "running", "result_text": None, "cost_usd": 0.0,
+                                                "verdict": None, "review_notes": None}
+        elif ev.type == "subagent_finished":
+            s = self.subagents[p["subagent_id"]]
+            s.update(status=p["status"], result_text=p["result_text"], cost_usd=p["cost_usd"],
+                     result_event_id=ev.event_id)
+        elif ev.type == "subagent_reviewed":
+            self.subagents[p["subagent_id"]].update(verdict=p["verdict"], review_notes=p["notes"])
         elif ev.type == "toolkit_added":
             self.toolkit[p["item_id"]] = {**{k: p[k] for k in ("item_id", "name", "note", "file")},
                                           "author": ev.agent_id, "business_ts": ev.business_ts}

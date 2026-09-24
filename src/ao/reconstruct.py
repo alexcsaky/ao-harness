@@ -123,7 +123,9 @@ def reconstruct(run_dir: str | Path, *, write_transcript: bool = True) -> Recons
         for e in events:
             if e.type != "wake_started":
                 continue
-            _check_wake(reader, lc, events, e, by_wake[e.wake_id], schemas[e.agent_id], rep, transcript)
+            sub = e.payload.get("subagent")
+            wake_schemas = registry_for(sub["tools"]).schemas() if sub else schemas[e.agent_id]
+            _check_wake(reader, lc, events, e, by_wake[e.wake_id], wake_schemas, rep, transcript)
         if write_transcript:
             rep.transcript_path = run_dir / "transcript.md"
             rep.transcript_path.write_text("\n".join(transcript) + "\n", encoding="utf-8", newline="\n")
@@ -136,10 +138,11 @@ def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Even
                 schemas: list[dict], rep: ReconstructReport, out: list[str]) -> None:
     p = started.payload
     info = WakeInfo(wake_id=started.wake_id, reason=p["reason"], wake_time=datetime.fromisoformat(p["wake_time"]),
-                    state_seq=p["state_seq"], previous_wake_seq=p["previous_wake_seq"])
+                    state_seq=p["state_seq"], previous_wake_seq=p["previous_wake_seq"], subagent=p.get("subagent"))
     frozen = HarnessState.from_events(events[: p["state_seq"]])  # seq starts at 1
     agent = started.agent_id
-    adapter = adapter_for(lc.condition.agent(agent).model.provider)
+    provider = p["subagent"]["model"]["provider"] if p.get("subagent") else lc.condition.agent(agent).model.provider
+    adapter = adapter_for(provider)
     out += ["", f"## Wake {started.wake_id} — {agent}, {started.business_ts}, reason: {p['reason']}"]
     steps: list[Step] = []
     tool_calls = [e for e in wake_events if e.type == "tool_call"]

@@ -82,7 +82,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         try:
             return await run(lc, runs_root=Path(args.runs_dir), duration=args.duration, clock=RealClock(),
                              models=clients, keys=keys, ignore_hours=args.ignore_hours, lineage=lineage,
-                             registry_path=Path(args.registry) if args.registry else None)
+                             registry_path=Path(args.registry) if args.registry else None,
+                             subagent_models=lambda sub_id, provider: client_for(provider))
         finally:
             for c in clients.values():
                 await c.close()

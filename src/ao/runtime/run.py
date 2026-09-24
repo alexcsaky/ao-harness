@@ -11,7 +11,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx2
 from ulid import ULID
@@ -45,6 +45,44 @@ class _Hooks(RuntimeHooks):
         self.schedulers: dict[str, AgentScheduler] = {}
         self.budget: BudgetGuard | None = None
         self.state: HarnessState | None = None
+        self.sub_tasks: dict[str, asyncio.Task] = {}
+        self.make_runtime: Callable[..., AgentRuntime] | None = None  # set by run()
+        self.rec: Recorder | None = None
+
+    def spawn_for(self, parent: str):
+        def spawn(*, task: str, tools: list[str], budget_usd: float, policy: Any) -> str:
+            n = sum(1 for s in self.state.subagents.values() if s["parent"] == parent) + 1
+            sub_id = f"{parent}.sub{n}"
+            self.rec("subagent_spawned", {"subagent_id": sub_id, "parent": parent, "task": task, "tools": tools,
+                                          "budget_usd": budget_usd, "model": policy.model.model_dump(mode="json"),
+                                          "max_steps": policy.max_steps}, agent_id=parent)
+            self.rec.parents[sub_id] = parent
+            self.rec.incarnations[sub_id] = self.rec.incarnations.get(parent, 1)
+            runtime = self.make_runtime(sub_id, tools, policy.model, {
+                "parent": parent, "task": task, "tools": tools, "model": policy.model,
+                "max_steps": policy.max_steps, "budget_usd": budget_usd})
+
+            async def go() -> None:
+                status = "error"
+                try:
+                    await runtime.wake("spawned")
+                    status = "finished" if runtime.last_end_reason == "end_turn" else runtime.last_end_reason
+                except asyncio.CancelledError:
+                    status = "cancelled"
+                    raise
+                except Exception as e:  # a subagent failure must not take the run down
+                    self.rec("error", {"kind": "subagent_crashed", "error": f"{type(e).__name__}: {e}"},
+                             agent_id=sub_id)
+                finally:
+                    self.rec("subagent_finished", {"subagent_id": sub_id, "status": status,
+                                                   "result_text": runtime.last_text, "cost_usd": round(runtime.sub_spent, 8)},
+                             agent_id=parent)
+                    self.notify_mention(parent)
+
+            self.sub_tasks[sub_id] = asyncio.ensure_future(go())
+            return sub_id
+
+        return spawn
 
     def stop_agent(self, agent_id: str, reason: str) -> None:
         self.schedulers[agent_id].stop(reason)
@@ -128,7 +166,9 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
 async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, clock: Clock,
               models: dict[str, ModelClient], keys: dict[str, str], ignore_hours: bool = False,
               http: httpx2.AsyncClient | None = None, run_id: str | None = None,
-              lineage: Lineage | None = None, registry_path: Path | None = None) -> RunResult:
+              lineage: Lineage | None = None, registry_path: Path | None = None,
+              subagent_models: Callable[[str, str], ModelClient] | None = None) -> RunResult:
+    """subagent_models(subagent_id, provider) returns a model client for a new subagent."""
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
     run_dir = runs_root / run_id
@@ -189,7 +229,17 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                              warn_fraction=cond.budget.warn_fraction, price_table=lc.price_table,
                              tz=cond.org.timezone, clock=clock, log=rec)
         budget.seed(state.spend_day, state.spend_agent_day)  # empty unless this run continues another
-        hooks.budget, hooks.state = budget, state
+        hooks.budget, hooks.state, hooks.rec = budget, state, rec
+
+        def make_runtime(sub_id: str, tools: list[str], model_spec: Any, sub: dict[str, Any]) -> AgentRuntime:
+            if subagent_models is None:
+                raise RuntimeError("no subagent model factory configured for this run")
+            return AgentRuntime(lc=lc, agent_id=sub_id, registry=registry_for(tools),
+                                model=subagent_models(sub_id, model_spec.provider), recorder=rec, budget=budget,
+                                clock=clock, http=http, keys=keys, hooks=hooks,
+                                incarnation=rec.incarnations.get(sub["parent"], 1), sub=sub)
+
+        hooks.make_runtime = make_runtime
         runtimes: dict[str, AgentRuntime] = {}
         for a in cond.agents:
             runtimes[a.id] = AgentRuntime(lc=lc, agent_id=a.id, registry=registries[a.id], model=models[a.id],
@@ -213,6 +263,11 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             rec("incident", {"kind": "run_aborted", "error": f"{type(e).__name__}: {e}"})
             raise
         finally:
+            for task in hooks.sub_tasks.values():  # subagents still running when the run ends are stopped
+                if not task.done():
+                    task.cancel()
+            if hooks.sub_tasks:
+                await asyncio.gather(*hooks.sub_tasks.values(), return_exceptions=True)
             reasons = {aid: s.stopped_reason or "aborted" for aid, s in hooks.schedulers.items()}
             rec("run_stopped", {"stop_reasons": reasons, "budget": budget.snapshot(), "at": iso(clock.now())})
         return RunResult(run_id, run_dir, reasons, budget.spent.run)

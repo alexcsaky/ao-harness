@@ -71,7 +71,7 @@ async def web_search(args: SearchArgs, ctx: Any) -> ToolOutcome:
     rate = _tool_rate(ctx, "exa/search")
     est = rate["per_request"] + n * rate["per_content_page"]
     try:
-        res = ctx.budget.reserve(agent_id=ctx.agent_id, wake_id=ctx.wake_id, kind="tool:exa/search", usd=est,
+        res = ctx.budget.reserve(agent_id=ctx.budget_agent_id or ctx.agent_id, wake_id=ctx.wake_id, kind="tool:exa/search", usd=est,
                                  basis={"estimate": "per_request + num_results*per_content_page"})
     except BudgetExceeded as e:
         ctx.on_budget_exceeded(e)
@@ -138,7 +138,7 @@ async def _fetch_exa(url: str, ctx: Any) -> tuple[str | None, str | None, str | 
         return None, None, None, "no key", 0.0
     est = _tool_rate(ctx, "exa/contents")["per_page"]
     try:
-        res = ctx.budget.reserve(agent_id=ctx.agent_id, wake_id=ctx.wake_id, kind="tool:exa/contents", usd=est)
+        res = ctx.budget.reserve(agent_id=ctx.budget_agent_id or ctx.agent_id, wake_id=ctx.wake_id, kind="tool:exa/contents", usd=est)
     except BudgetExceeded as e:
         ctx.on_budget_exceeded(e)
         return None, None, None, "budget cap reached", 0.0

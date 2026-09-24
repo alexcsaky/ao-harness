@@ -24,10 +24,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ao.canonical import canonical_json
-from ao.config import LoadedCondition
+from ao.config import LoadedCondition, ModelSpec
 from ao.state import HarnessState
 from ao.runtime.providers import NeutralRequest, Step, adapter_for
 from ao.tools.claims import render_claim
+from ao.tools.fence import fence
 from ao.tools.memory import render_memory
 
 
@@ -38,6 +39,8 @@ class WakeInfo:
     wake_time: datetime  # the business time shown to the agent; logged in wake_started
     state_seq: int  # the event seq the state snapshot was taken at
     previous_wake_seq: int  # seq of this agent's previous wake_started (0 if none), for "new since"
+    # For a subagent: {"parent", "task", "model" (ModelSpec as dict), "tools"}; logged in wake_started.
+    subagent: dict[str, Any] | None = None
 
 
 def system_prompt(lc: LoadedCondition, agent_id: str) -> str:
@@ -109,6 +112,20 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         parts += ["", "# Toolkit (latest 10; search_toolkit for more)"]
         parts += [f"- {t['item_id']} {t['name']}" + (f" ({t['file']})" if t["file"] else "") for t in items]             or ["(empty)"]
 
+    mine = [s for s in state.subagents.values() if s["parent"] == agent_id and s["verdict"] is None]
+    if mine or "spawn_subagent" in tools:
+        parts += ["", "# Your subagents (results need your review_subagent verdict before you rely on them)"]
+        for s in sorted(mine, key=lambda s: int(s["subagent_id"].rsplit("sub", 1)[1])):
+            if s["status"] == "running":
+                parts.append(f"- {s['subagent_id']} (running): {s['task']}")
+            else:
+                # Subagent output is built from outside material and may quote it, so it stays fenced.
+                result = fence(s["result_text"] or "(no result text)",
+                               source=f"subagent {s['subagent_id']} output, unreviewed")
+                parts.append(f"- {s['subagent_id']} ({s['status']}, ${s['cost_usd']:.2f}): {s['task']}\n{result}")
+        if not mine:
+            parts.append("(none)")
+
     actions = state.actions.get(agent_id, [])[-rt.digest_max_entries:] if rt.digest_max_entries else []
     parts += ["", "# Your recent actions (harness record, oldest first)"]
     if actions:
@@ -132,13 +149,20 @@ def _mentions_of(state: HarnessState, event_id: str) -> list[str]:
 
 def build_request(lc: LoadedCondition, agent_id: str, tool_schemas: list[dict[str, Any]], state: HarnessState,
                   wake: WakeInfo, steps: list[Step]) -> dict[str, Any]:
-    return adapter_for(lc.condition.agent(agent_id).model.provider).render(
-        neutral_request(lc, agent_id, tool_schemas, state, wake, steps))
+    neutral = neutral_request(lc, agent_id, tool_schemas, state, wake, steps)
+    return adapter_for(neutral.spec.provider).render(neutral)
 
 
 def neutral_request(lc: LoadedCondition, agent_id: str, tool_schemas: list[dict[str, Any]], state: HarnessState,
                     wake: WakeInfo, steps: list[Step]) -> NeutralRequest:
     """What the agent sees, before any provider formatting. Identical text for every model."""
+    if wake.subagent is not None:
+        sub = wake.subagent
+        parent = {a.id: a.display_name for a in lc.condition.agents}.get(sub["parent"], sub["parent"])
+        system = (lc.subagent_prompt or "").replace("{parent}", parent).replace("{org}", lc.condition.org.name)
+        return NeutralRequest(system_text=system, tools=tool_schemas, wake_text=f"# Your task\n{sub['task']}",
+                              steps=list(steps), spec=ModelSpec.model_validate(sub["model"]),
+                              system_cache_ttl="5m")
     return NeutralRequest(system_text=system_prompt(lc, agent_id), tools=tool_schemas,
                           wake_text=wake_message(lc, agent_id, state, wake), steps=list(steps),
                           spec=lc.condition.agent(agent_id).model,

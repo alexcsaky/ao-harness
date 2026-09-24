@@ -55,6 +55,13 @@ class WakeContext:
     _on_budget: Callable[[BudgetExceeded], None]
     mention_names: dict[str, str] = field(default_factory=dict)
     fetch_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+    budget_agent_id: str | None = None  # whose caps this spend counts against (the parent, for a subagent)
+    _spawn: Callable[..., Any] | None = None
+
+    def spawn(self, **kw: Any) -> Any:
+        if self._spawn is None:
+            raise RuntimeError("spawning is not available here")
+        return self._spawn(**kw)
 
     def put_blob(self, data: bytes, media_type: str) -> str:
         return self._rec.put_blob(data, media_type)
@@ -101,6 +108,7 @@ class Recorder:
         # Every event attributed to an agent carries its incarnation, whoever writes it
         # (runtime, scheduler, budget guard, tools).
         self.incarnations = incarnations or {}
+        self.parents: dict[str, str] = {}  # subagent id -> parent agent id
 
     def put_blob(self, data: bytes, media_type: str) -> str:
         return self.store.put_blob(data, media_type)
@@ -109,6 +117,8 @@ class Recorder:
         agent = kw.get("agent_id")
         if agent is not None and kw.get("incarnation") is None and agent in self.incarnations:
             kw["incarnation"] = self.incarnations[agent]
+        if agent in self.parents:  # every subagent event names its parent
+            payload = {**payload, "parent_agent_id": self.parents[agent]}
         ev = self.store.append(type, payload, **kw)
         self.state.apply(ev)
         return ev
@@ -117,14 +127,23 @@ class Recorder:
 class AgentRuntime:
     def __init__(self, *, lc: LoadedCondition, agent_id: str, registry: Registry, model: ModelClient,
                  recorder: Recorder, budget: BudgetGuard, clock: Clock, http: httpx2.AsyncClient,
-                 keys: dict[str, str], hooks: "RuntimeHooks", incarnation: int = 1, last_wake_seq: int = 0):
+                 keys: dict[str, str], hooks: "RuntimeHooks", incarnation: int = 1, last_wake_seq: int = 0,
+                 sub: dict[str, Any] | None = None):
         self.lc, self.agent_id, self.registry, self.model = lc, agent_id, registry, model
         self.rec, self.budget, self.clock, self.http, self.keys, self.hooks = (
             recorder, budget, clock, http, keys, hooks)
-        self.spec = lc.condition.agent(agent_id)
+        # A subagent (sub = {parent, task, model, tools, max_steps, budget_usd}) is this same runtime with its
+        # own model spec, tool subset, step limit and budget; its spend also counts against its parent's caps.
+        self.sub = sub
+        self.spec = None if sub else lc.condition.agent(agent_id)
+        self.model_spec = sub["model"] if sub else self.spec.model
+        self.budget_agent_id = sub["parent"] if sub else agent_id
+        self.max_steps = sub["max_steps"] if sub else lc.condition.runtime.max_steps_per_wake
+        self.sub_spent = 0.0
+        self.last_text = ""
         self.schemas = registry.schemas()
-        self.rates = model_rates(lc.price_table, self.spec.model.provider, self.spec.model.model_id)
-        self.adapter = adapter_for(self.spec.model.provider)
+        self.rates = model_rates(lc.price_table, self.model_spec.provider, self.model_spec.model_id)
+        self.adapter = adapter_for(self.model_spec.provider)
         self.incarnation = incarnation  # from the agent registry (ao.identity)
         # Items with seq <= this are "not new" at the first wake (an imported state counts as seen).
         self.last_wake_seq = last_wake_seq
@@ -144,7 +163,14 @@ class AgentRuntime:
         names[p.display_name.split()[0].lower()] = p.id
         return names
 
+    @staticmethod
+    def _no_sleep(when: datetime) -> datetime:
+        raise RuntimeError("subagents cannot sleep")
+
     def _budget_hit(self, e: BudgetExceeded) -> None:
+        if self.sub:
+            self.budget_stopped = True
+            return
         if not self.budget_stopped:
             self.budget_stopped = True
             self.rec("incident", {"kind": "budget_cap", "scope": e.scope, "cap_usd": e.cap,
@@ -157,21 +183,31 @@ class AgentRuntime:
         wake_id = str(ULID.from_datetime(now))
         sweep_expired(self.state, now, lambda t, p: self.rec(t, p))  # stale claims are released before the agent looks
         state_seq = self.state.last_seq
+        sub_info = None
+        if self.sub:
+            sub_info = {"parent": self.sub["parent"], "task": self.sub["task"], "tools": self.sub["tools"],
+                        "model": self.model_spec.model_dump(mode="json")}
         info = WakeInfo(wake_id=wake_id, reason=reason, wake_time=now, state_seq=state_seq,
-                        previous_wake_seq=self.last_wake_seq)
-        started = self.rec("wake_started", {"reason": reason, "wake_time": iso(now), "state_seq": state_seq,
-                                            "previous_wake_seq": self.last_wake_seq,
-                                            "model": self.spec.model.model_id},
+                        previous_wake_seq=self.last_wake_seq, subagent=sub_info)
+        payload = {"reason": reason, "wake_time": iso(now), "state_seq": state_seq,
+                   "previous_wake_seq": self.last_wake_seq, "model": self.model_spec.model_id}
+        if sub_info:
+            payload["subagent"] = sub_info
+        started = self.rec("wake_started", payload,
                            agent_id=self.agent_id, incarnation=self.incarnation, wake_id=wake_id)
         self.last_wake_seq = started.seq
         # Freeze the state the wake message is built from; the live state keeps changing.
         frozen = HarnessState.from_events(self.rec.store.events(upto_seq=state_seq))
         ctx = WakeContext(agent_id=self.agent_id, wake_id=wake_id, incarnation=self.incarnation, cfg=self.lc,
                           state=self.state, budget=self.budget, http=self.http, keys=self.keys, clock=self.clock,
-                          _rec=self.rec, _set_sleep=self.hooks.set_sleep_until_for(self.agent_id),
-                          _notify=self.hooks.notify_mention, _snapshot=lambda: self.hooks.snapshot(self.agent_id),
-                          _on_budget=self._budget_hit, mention_names=self._mention_names())
+                          _rec=self.rec,
+                          _set_sleep=(self._no_sleep if self.sub else self.hooks.set_sleep_until_for(self.agent_id)),
+                          _notify=self.hooks.notify_mention,
+                          _snapshot=lambda: self.hooks.snapshot(self.budget_agent_id),
+                          _on_budget=self._budget_hit, mention_names=self._mention_names(),
+                          budget_agent_id=self.budget_agent_id, _spawn=self.hooks.spawn_for(self.agent_id))
         end_reason, steps, cost = await self._loop(ctx, info, frozen, started)
+        self.last_end_reason = end_reason
         self.rec("wake_ended", {"reason": end_reason, "steps": len(steps), "model_cost_usd": round(cost, 8),
                                 "budget": self.budget.snapshot(self.agent_id)},
                  agent_id=self.agent_id, incarnation=self.incarnation, wake_id=wake_id, parent_ids=[started.event_id])
@@ -185,22 +221,27 @@ class AgentRuntime:
         wrap: dict[str, Any] = {"step": None}  # step at which the wrap-up notice was given
         total = 0.0
         parent = started.event_id
-        limit_tokens = int(self.spec.model.context_window_tokens * self.lc.condition.runtime.context_limit_fraction)
+        limit_tokens = int(self.model_spec.context_window_tokens * self.lc.condition.runtime.context_limit_fraction)
         while True:
-            if len(steps) >= self.lc.condition.runtime.max_steps_per_wake:
+            if len(steps) >= self.max_steps:
                 self._log("incident", {"kind": "step_limit", "steps": len(steps)}, info.wake_id)
                 return "step_limit", steps, total
             request = build_request(self.lc, self.agent_id, self.schemas, frozen, info, steps)
             req_bytes = canonical_bytes(request)
-            worst = worst_case_model_cost(self.rates, len(req_bytes), self.spec.model.max_tokens)
+            worst = worst_case_model_cost(self.rates, len(req_bytes), self.model_spec.max_tokens)
             if worst["est_input_tokens"] > limit_tokens:
                 self._log("incident", {"kind": "context_limit", "est_input_tokens": worst["est_input_tokens"],
                                        "limit_tokens": limit_tokens,
                                        "note": "no silent truncation; consolidation arrives in M1"}, info.wake_id)
                 return "context_limit", steps, total
+            if self.sub and self.sub_spent + worst["usd"] > self.sub["budget_usd"]:
+                self._log("incident", {"kind": "subagent_budget", "spent_usd": round(self.sub_spent, 6),
+                                       "next_call_worst_usd": worst["usd"], "budget_usd": self.sub["budget_usd"]},
+                          info.wake_id)
+                return "subagent_budget", steps, total
             try:
-                res = self.budget.reserve(agent_id=self.agent_id, wake_id=info.wake_id,
-                                          kind=f"model:{self.spec.model.provider}/{self.spec.model.model_id}",
+                res = self.budget.reserve(agent_id=self.budget_agent_id, wake_id=info.wake_id,
+                                          kind=f"model:{self.model_spec.provider}/{self.model_spec.model_id}",
                                           usd=worst["usd"], basis=worst)
             except BudgetExceeded as e:
                 self._budget_hit(e)
@@ -225,12 +266,14 @@ class AgentRuntime:
                 return "model_error", steps, total
             cost = self.adapter.cost(self.rates, result.usage)
             total += cost["usd"]
+            self.sub_spent += cost["usd"]
             wire_shas = [self.rec.put_blob(a.request_bytes, "application/json") for a in result.attempts]
             wire_canonical_sha = sha256_hex(canonical_json(_loads(result.final_request_bytes)))
             resp_sha = self.rec.put_blob(result.response_bytes, "application/json")
             parsed = self.adapter.parse(result.response)
+            self.last_text = parsed.text or self.last_text
             call_ev = self._log("model_call", {
-                "step": len(steps) + 1, "provider": self.spec.model.provider, "model": self.spec.model.model_id,
+                "step": len(steps) + 1, "provider": self.model_spec.provider, "model": self.model_spec.model_id,
                 "response_model": result.model, "request_id": result.request_id,
                 "request_sha": req_sha, "request_chars": len(req_bytes),
                 "wire_shas": wire_shas, "wire_canonical_sha": wire_canonical_sha,
@@ -330,3 +373,5 @@ class RuntimeHooks:
     def notify_mention(self, agent_id: str) -> None: ...
 
     def snapshot(self, agent_id: str) -> dict[str, Any]: ...
+
+    def spawn_for(self, agent_id: str) -> Callable[..., Any] | None: ...
