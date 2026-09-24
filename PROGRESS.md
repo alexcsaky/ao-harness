@@ -1,6 +1,6 @@
 # Progress
 
-## Milestone 0 (in progress)
+## Milestone 0 (done, accepted 24 Sep)
 - [x] 1. Scaffold (uv, Python 3.12, exact pins + hash-locked uv.lock, private GitHub repo)
 - [x] 2. Config + manifest (Pydantic, extra fields forbidden, config hash covers referenced files)
 - [x] 3. Event store (append-only via SQLite triggers, hash chain, JSONL + blob mirrors, `ao verify`)
@@ -14,7 +14,7 @@
 - [x] 11. Dry runs (23 Sep): Haiku smoke test passed; Opus runs 20260923-221908-qxxnf7 (10 min, 13 calls, $0.68) and 20260923-222258-xhe8mb (12 min, 2 wakes, 15 calls, $0.73). verify PASS, reconstruct 13/13 and 15/15, 1h system cache read across wakes confirmed.
 - [x] 12. Subagent review: 2 crash bugs (unicode), PII tagging gap, 4 minor; all fixed with tests (commit 0dbcf9e)
 - [x] 12b. Continuous-work check (run 20260923-224021-06vt5h, 15 min): 2 wakes of 23 and 16 steps, no sleep_until, $2.25 total ($2.03 model + $0.22 Exa). verify PASS, reconstruct 39/39. Self-directed work stayed on-charter (samples, prospect list, price proposal, call script; no contact).
-- [~] 13. Acceptance run runs/20260923-233805-r0j9cj (23:38-00:38 UTC): full hour, 3 wakes, 56 calls; verify PASS, reconstruct 56/56 PASS; harness cost $2.51588 model + $0.273 Exa. TODO (Alex): Console cost for the ao-harness workspace on 23 and 24 Sep UTC -> compare with `ao cost-by-day` + $0.00141 (Haiku smoke).
+- [x] 13. Acceptance run runs/20260923-233805-r0j9cj (23:38-00:38 UTC): full hour, 3 wakes, 56 calls; verify PASS, reconstruct 56/56 PASS. Cost check (24 Sep, Alex read the Console for the ao-harness workspace): 23 Sep UTC Console $4.73 vs harness $4.73172 ($4.73031 from runs + $0.00141 Haiku smoke), 0.04% apart; 24 Sep UTC Console $1.00 vs harness $0.99864, 0.14% apart. Both well within the 5% bar. M0 ACCEPTED.
 
 ## Implementation notes (differences from PLAN.md detail)
 - No separate `spend` table: spend is computed from `model_call` and `budget_settle` events (`ao cost`), so there is one source of truth.
