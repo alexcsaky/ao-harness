@@ -21,11 +21,68 @@
 
 <h2>Agents</h2>
 <div class="scroll"><table>
-<tr><th>Agent</th><th>Model</th><th>Status</th><th>Wakes</th><th>Next wake (UTC)</th></tr>
+<tr><th>Agent</th><th>Model</th><th>Status</th><th>Wakes</th><th>Next wake (UTC)</th><th class="num">Today / cap</th><th>Claims</th></tr>
 {% for a in ov.agents %}
 <tr><td><a href="/runs/{{ run_id }}/events?agent={{ a.id }}">{{ a.id }}</a></td><td>{{ a.model }}</td>
 <td>{% if a.stop_reason %}stopped: {{ a.stop_reason }}{% elif a.awake %}<span class="warn">awake</span>{% else %}asleep{% endif %}</td>
-<td class="num">{{ a.wakes }}</td><td>{{ a.next_wake or '' }}</td></tr>
+<td class="num">{{ a.wakes }}</td><td>{{ a.next_wake or '' }}</td>
+<td class="num">${{ '%.2f'|format(a.spent_today) }}{% if a.cap %} / ${{ '%.0f'|format(a.cap) }}{% endif %}</td>
+<td>{{ a.claims|join(', ') }}</td></tr>
+{% endfor %}
+</table></div>
+
+{% if not ov.stopped %}
+<h2>Post as Alex</h2>
+<form method="post" action="/runs/{{ run_id }}/post" class="filters">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <select name="to"><option value="">team channel</option>
+  {% for a in ov.agents %}<option value="{{ a.id }}">DM {{ a.id }}</option>{% endfor %}</select>
+  <input name="text" placeholder="Message (use @Name to mention)" style="flex: 1 1 320px">
+  <button type="submit">Send</button>
+</form>
+{% if pending %}<p class="muted">{{ pending|length }} item(s) waiting for the runner to pick up (every few seconds).</p>{% endif %}
+{% endif %}
+
+{% set qs = ov.state.questions.values()|list %}
+<h2>Questions for you ({{ qs|selectattr('status', 'equalto', 'open')|list|length }} open)</h2>
+{% if not qs %}<p class="muted">None.</p>{% endif %}
+{% for q in qs|reverse %}
+<div class="msg"><div class="muted">{{ q.question_id }} · {{ q.agent }} · {{ q.business_ts|hm }} · {{ q.status }}</div>
+<div style="white-space: pre-wrap"><strong>{{ q.question }}</strong>{% if q.context %}
+{{ q.context }}{% endif %}</div>
+{% if q.status == 'open' and not ov.stopped %}
+<form method="post" action="/runs/{{ run_id }}/answer" class="filters">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="question_id" value="{{ q.question_id }}">
+  <input name="text" placeholder="Your answer" style="flex: 1 1 320px"><button type="submit">Answer</button>
+</form>
+{% elif q.answer %}<div class="muted">Answer: {{ q.answer }}</div>{% endif %}
+</div>
+{% endfor %}
+
+{% set props = ov.state.proposals.values()|list %}
+{% if props %}
+<h2>Proposals (recorded only; nothing changes unless you act)</h2>
+{% for p in props|reverse %}<div class="msg"><div class="muted">{{ p.proposal_id }} · {{ p.agent }} · {{ p.business_ts|hm }}</div>
+<div style="white-space: pre-wrap">{{ p.text }}</div></div>{% endfor %}
+{% endif %}
+
+<h2>Claims board</h2>
+{% set claims = ov.state.claims.values()|list %}
+{% if not claims %}<p class="muted">No claims.</p>{% endif %}
+<div class="scroll"><table>
+{% for c in claims %}
+<tr><td>{{ c.claim_id }}</td><td>{{ c.kind }}</td><td>{{ c.key }}</td><td>{{ c.owner }}</td>
+<td class="{{ 'ok' if c.status == 'active' else 'muted' }}">{{ c.status }}</td><td>{{ c.scope }}</td></tr>
+{% endfor %}
+</table></div>
+
+<h2>Work log</h2>
+{% set wl = ov.state.worklog.values()|list %}
+{% if not wl %}<p class="muted">Empty.</p>{% endif %}
+<div class="scroll"><table>
+{% for e in wl|reverse %}
+<tr><td>{{ e.entry_id }}</td><td>{{ e.status }}</td><td>{{ e.author }}</td><td><strong>{{ e.title }}</strong><br>
+<span class="muted">tried:</span> {{ e.tried }}<br><span class="muted">result:</span> {{ e.result }}</td></tr>
 {% endfor %}
 </table></div>
 

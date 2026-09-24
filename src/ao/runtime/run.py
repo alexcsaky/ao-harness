@@ -24,6 +24,7 @@ from ao.models.base import ModelClient
 from ao.runtime.agent import AgentRuntime, Recorder, RuntimeHooks
 from ao.runtime.context import system_prompt
 from ao.identity import AgentRegistry, AgentSpecLite
+from ao.inbox import Inbox
 from ao.scheduler import AgentScheduler, AgentScheduleState
 from ao.state import HarnessState
 from ao.store.eventstore import EventReader, EventStore
@@ -257,12 +258,23 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                                                     ignore_hours=ignore_hours)
             hooks.schedulers[a.id].state = schedule_state_from(state.schedule.get(a.id))
 
+        inbox = Inbox(run_dir)
+
+        async def poll_inbox() -> None:
+            while True:
+                process_inbox(inbox, lc, rec, hooks, clock)
+                await clock.sleep(INBOX_POLL_SECONDS)
+
+        poller = asyncio.ensure_future(poll_inbox())
         try:
             await asyncio.gather(*(s.run(deadline) for s in hooks.schedulers.values()))
         except BaseException as e:  # Ctrl-C or a harness bug: record it before exiting
             rec("incident", {"kind": "run_aborted", "error": f"{type(e).__name__}: {e}"})
             raise
         finally:
+            poller.cancel()
+            await asyncio.gather(poller, return_exceptions=True)
+            inbox.close()
             for task in hooks.sub_tasks.values():  # subagents still running when the run ends are stopped
                 if not task.done():
                     task.cancel()
@@ -275,6 +287,48 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         if own_http:
             await http.aclose()
         store.close()
+
+
+INBOX_POLL_SECONDS = 5.0
+
+
+def process_inbox(inbox: Inbox, lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> int:
+    """Record Alex's UI actions as principal events and wake whoever they are for. Returns items handled."""
+    from ao.tools.channel import resolve_mentions
+
+    cond = lc.condition
+    principal = cond.principal.id
+    names = {a.id.lower(): a.id for a in cond.agents} | {a.display_name.lower(): a.id for a in cond.agents}
+    handled = 0
+    for item in inbox.pending():
+        payload: dict[str, Any] = {"sender": principal, "sender_kind": "principal", "text": item["text"],
+                                   "topology": cond.communication.topology, "thread": None,
+                                   "inbox_id": item["id"]}
+        wake: list[str] = []
+        if item["kind"] == "post":
+            mentions = resolve_mentions(item["text"], names)
+            payload |= {"channel": "team", "mentions": mentions, "visible_to": ["*"]}
+            wake = mentions
+        else:
+            to = item["to_agent"]
+            if item["kind"] == "answer":
+                q = hooks.state.questions.get(item["question_id"])
+                if q is None:
+                    inbox.mark_consumed(item["id"], iso(clock.now()), None)
+                    continue
+                to = q["agent"]
+                payload["answers"] = item["question_id"]
+            if to not in {a.id for a in cond.agents}:
+                inbox.mark_consumed(item["id"], iso(clock.now()), None)
+                continue
+            payload |= {"channel": "dm", "to": to, "mentions": [to], "visible_to": sorted({principal, to})}
+            wake = [to]
+        ev = rec("message", payload, source="principal")
+        inbox.mark_consumed(item["id"], iso(clock.now()), ev.event_id)
+        for a in wake:
+            hooks.notify_mention(a)
+        handled += 1
+    return handled
 
 
 def schedule_state_from(s: dict[str, Any] | None) -> AgentScheduleState:

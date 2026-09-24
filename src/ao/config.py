@@ -44,6 +44,8 @@ KNOWN_TOOLS = {
     "search_history",
     "spawn_subagent",
     "review_subagent",
+    "ask_alex",
+    "propose_change",
     "sleep_until",
 }
 

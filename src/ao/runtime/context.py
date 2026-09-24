@@ -112,6 +112,13 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         parts += ["", "# Toolkit (latest 10; search_toolkit for more)"]
         parts += [f"- {t['item_id']} {t['name']}" + (f" ({t['file']})" if t["file"] else "") for t in items]             or ["(empty)"]
 
+    asked = [q for q in state.questions.values() if q["agent"] == agent_id]
+    if asked or "ask_alex" in tools:
+        open_q = sorted((q for q in asked if q["status"] == "open"), key=lambda q: int(q["question_id"][1:]))
+        parts += ["", "# Your open questions to Alex (answers arrive as direct messages)"]
+        parts += [f"- {q['question_id']} (asked {_short_ts(q['business_ts'])}): {q['question']}" for q in open_q] \
+            or ["(none)"]
+
     mine = [s for s in state.subagents.values() if s["parent"] == agent_id and s["verdict"] is None]
     if mine or "spawn_subagent" in tools:
         parts += ["", "# Your subagents (results need your review_subagent verdict before you rely on them)"]

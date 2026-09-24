@@ -64,6 +64,8 @@ class HarnessState:
     toolkit: dict[str, dict[str, Any]] = field(default_factory=dict)  # T<n> -> item
     files: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<workspace>/<path>" -> latest version
     subagents: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<parent>.sub<n>" -> record
+    questions: dict[str, dict[str, Any]] = field(default_factory=dict)  # Q<n> -> question to Alex
+    proposals: dict[str, dict[str, Any]] = field(default_factory=dict)  # P<n> -> proposal to Alex
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -117,6 +119,13 @@ class HarnessState:
                      result_event_id=ev.event_id)
         elif ev.type == "subagent_reviewed":
             self.subagents[p["subagent_id"]].update(verdict=p["verdict"], review_notes=p["notes"])
+        elif ev.type == "alex_question":
+            self.questions[p["question_id"]] = {"question_id": p["question_id"], "agent": ev.agent_id,
+                                                "question": p["question"], "context": p["context"],
+                                                "status": "open", "answer": None, "business_ts": ev.business_ts}
+        elif ev.type == "proposal":
+            self.proposals[p["proposal_id"]] = {"proposal_id": p["proposal_id"], "agent": ev.agent_id,
+                                                "text": p["text"], "business_ts": ev.business_ts}
         elif ev.type == "toolkit_added":
             self.toolkit[p["item_id"]] = {**{k: p[k] for k in ("item_id", "name", "note", "file")},
                                           "author": ev.agent_id, "business_ts": ev.business_ts}
@@ -136,6 +145,8 @@ class HarnessState:
                                                ev.business_ts, p["visible_to"], p.get("channel", "team"),
                                                p.get("to")))
             self.mentions[ev.event_id] = list(p.get("mentions", []))
+            if p.get("answers") in self.questions:
+                self.questions[p["answers"]].update(status="answered", answer=p["text"])
         elif ev.type == "tool_call":
             self.actions.setdefault(ev.agent_id, []).append(ActionRecord(
                 ev.event_id, ev.seq, ev.wake_id, ev.business_ts, p["name"], p["args"],
@@ -166,6 +177,8 @@ class HarnessState:
             "worklog": {k: dict(v) for k, v in self.worklog.items()},
             "toolkit": {k: dict(v) for k, v in self.toolkit.items()},
             "files": {k: dict(v) for k, v in self.files.items()},
+            "questions": {k: dict(v) for k, v in self.questions.items()},
+            "proposals": {k: dict(v) for k, v in self.proposals.items()},
         }
 
     def _import(self, st: dict[str, Any], seq: int) -> None:
@@ -190,7 +203,7 @@ class HarnessState:
                 per[d] = per.get(d, 0.0) + v
         for cid, c in st.get("claims", {}).items():
             self.claims[cid] = dict(c)
-        for k in ("worklog", "toolkit", "files"):
+        for k in ("worklog", "toolkit", "files", "questions", "proposals"):
             getattr(self, k).update({i: dict(v) for i, v in st.get(k, {}).items()})
 
     @classmethod

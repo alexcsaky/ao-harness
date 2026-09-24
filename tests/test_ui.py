@@ -33,10 +33,10 @@ async def test_ui_pages(tmp_path):
     assert c.get("/runs/..%2Ftestrun").status_code == 404
 
 
-def test_ui_has_no_write_routes(tmp_path):
+def test_ui_write_routes_are_only_the_inbox(tmp_path):
     app = create_app(tmp_path)
-    methods = {m for r in app.routes for m in getattr(r, "methods", set())}
-    assert methods <= {"GET", "HEAD"}
+    posts = sorted(r.path for r in app.routes if "POST" in getattr(r, "methods", set()))
+    assert posts == ["/runs/{run_id}/answer", "/runs/{run_id}/post"]
 
 
 def test_ui_rejects_foreign_host_header(tmp_path):

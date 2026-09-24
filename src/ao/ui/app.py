@@ -1,23 +1,30 @@
-"""Read-only operator interface (FastAPI + server-rendered HTML).
+"""Operator interface (FastAPI + server-rendered HTML).
 
-Opens each run's database in SQLite read-only mode, binds to 127.0.0.1 only,
-and autoescapes everything (agent and web text may contain HTML). There are
-no POST routes in milestone 0.
+Reads each run's database in SQLite read-only mode, binds to 127.0.0.1 only,
+rejects foreign Host headers, and autoescapes everything (agent and web text
+may contain HTML). Its only write path is Alex's inbox (ao.inbox): posting as
+Alex and answering questions. Those POSTs need a per-process CSRF token and
+never touch the event store; the runner records them as principal events.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
+from urllib.parse import parse_qs
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ao.cost import cost_report
+from ao.inbox import Inbox
+from ao.state import HarnessState
 from ao.store.eventstore import EventReader
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -54,7 +61,14 @@ def run_overview(r: EventReader) -> dict[str, Any]:
                            "next_wake": sched.payload["at"] if sched and not awake and not stopped else None,
                            "stop_reason": stopped.payload["stop_reasons"].get(aid) if stopped else None})
     flags = r.events(types=["incident", "error", "budget_block", "budget_warning", "schedule_gap"])
-    return {"manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
+    state = HarnessState.from_events(r.events())
+    caps = {a["id"]: a["daily_cap_usd"] for a in manifest.payload["config"]["agents"]} if manifest else {}
+    day = totals["day"] if totals else None
+    for a in agents:
+        a["claims"] = [c["claim_id"] + " " + c["key"] for c in state.active_claims() if c["owner"] == a["id"]]
+        a["spent_today"] = state.spend_agent_day.get(a["id"], {}).get(day, 0.0) if day else 0.0
+        a["cap"] = caps.get(a["id"])
+    return {"state": state, "manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
             "totals": totals, "agents": agents, "flags": flags,
             "channel": r.events(types=["message"]),
             "caps": manifest.payload["config"]["budget"] if manifest else None}
@@ -64,6 +78,61 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
     app = FastAPI(title="AO harness (read-only)", docs_url=None, redoc_url=None, openapi_url=None)
     # Reject other Host headers so a web page can't read run data via DNS rebinding.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts or ["127.0.0.1", "localhost"])
+    csrf = secrets.token_urlsafe(32)  # new every time the UI starts; embedded in every form
+    app.state.csrf = csrf  # for tests; not reachable over HTTP
+
+    async def _form(request: Request) -> dict[str, str]:
+        body = (await request.body()).decode("utf-8")
+        form = {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
+        if not hmac.compare_digest(form.get("csrf", ""), csrf):
+            raise HTTPException(403, "bad or missing form token; reload the page")
+        return form
+
+    def _writable_inbox(run_id: str) -> Inbox:
+        r = _open(runs_dir, run_id)
+        try:
+            if r.events(types=["run_stopped"]):
+                raise HTTPException(409, "this run has finished; nothing can be sent to it")
+            agents = {a["id"] for a in r.events(types=["run_manifest"])[0].payload["config"]["agents"]}
+        finally:
+            r.close()
+        inbox = Inbox(runs_dir / run_id)
+        inbox.agents = agents  # type: ignore[attr-defined]
+        return inbox
+
+    def _now() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+    @app.post("/runs/{run_id}/post")
+    async def post(request: Request, run_id: str):
+        form = await _form(request)
+        text, to = form.get("text", "").strip(), form.get("to", "").strip()
+        if not text:
+            raise HTTPException(400, "empty message")
+        inbox = _writable_inbox(run_id)
+        try:
+            if to:
+                if to not in inbox.agents:  # type: ignore[attr-defined]
+                    raise HTTPException(400, "unknown agent")
+                inbox.add(created_at=_now(), kind="dm", text=text, to_agent=to)
+            else:
+                inbox.add(created_at=_now(), kind="post", text=text)
+        finally:
+            inbox.close()
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    @app.post("/runs/{run_id}/answer")
+    async def answer(request: Request, run_id: str):
+        form = await _form(request)
+        text, qid = form.get("text", "").strip(), form.get("question_id", "").strip()
+        if not text or not qid:
+            raise HTTPException(400, "empty answer")
+        inbox = _writable_inbox(run_id)
+        try:
+            inbox.add(created_at=_now(), kind="answer", text=text, question_id=qid)
+        finally:
+            inbox.close()
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
     def runs(request: Request):
@@ -88,7 +157,15 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             cost = cost_report(runs_dir / run_id)
         finally:
             r.close()
-        return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost})
+        pending = []
+        if (runs_dir / run_id / "inbox.db").exists():
+            ib = Inbox(runs_dir / run_id)
+            try:
+                pending = ib.pending()
+            finally:
+                ib.close()
+        return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost,
+                                                                 "csrf": csrf, "pending": pending})
 
     @app.get("/runs/{run_id}/events", response_class=HTMLResponse)
     def timeline(request: Request, run_id: str, type: str | None = None, agent: str | None = None,

@@ -22,7 +22,7 @@ agents:
       effort: high
       thinking_display: summarized
       context_window_tokens: 1000000
-    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, sleep_until]
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, sleep_until]
     schedule:
       heartbeat_minutes: 120
       working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
@@ -40,7 +40,7 @@ agents:
       effort: high
       thinking_display: summarized
       context_window_tokens: 1000000
-    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, spawn_subagent, review_subagent, sleep_until]
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, spawn_subagent, review_subagent, sleep_until]
     schedule:
       heartbeat_minutes: 30
       working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
@@ -70,7 +70,7 @@ agents:
       effort: high
       thinking_display: summarized
       context_window_tokens: 1000000
-    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, spawn_subagent, review_subagent, sleep_until]
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, spawn_subagent, review_subagent, sleep_until]
     schedule:
       heartbeat_minutes: 30
       working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
@@ -100,7 +100,7 @@ agents:
       effort: medium
       thinking_display: summarized
       context_window_tokens: 1050000
-    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, sleep_until]
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, sleep_until]
     schedule:
       heartbeat_minutes: 1440
       working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}

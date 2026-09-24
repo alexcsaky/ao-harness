@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx2
 
-from ao.clock import FakeClock
+from ao.clock import FakeClock, SimClock
 from ao.config import load_condition
 from ao.models.fake import FakeModelClient
 from ao.runtime.run import run
@@ -52,10 +52,14 @@ async def scripted_run(tmp_path: Path, script, *, minutes: float = 25, keys=None
     calls: list = []
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls)))
     model = model or FakeModelClient(script)
-    result = await run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=FakeClock(start),
-                       models={"livia": model}, keys=keys or {"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k"},
-                       http=http, run_id=run_id, **kw)
-    await http.aclose()
+    clock = SimClock(start)
+    try:
+        result = await run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=clock,
+                           models={"livia": model}, keys=keys or {"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k"},
+                           http=http, run_id=run_id, **kw)
+    finally:
+        clock.close()
+        await http.aclose()
     return result, model, calls
 
 
