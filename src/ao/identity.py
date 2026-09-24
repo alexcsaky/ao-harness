@@ -115,6 +115,7 @@ class AgentRegistry:
     def register_run(self, *, org: str, run_id: str, started_at: str, config_hash: str, mode: str,
                      agents: Iterable[AgentSpecLite], reset_memory: Iterable[str] = (),
                      known_uids: dict[str, str] | None = None,
+                     known_previous: dict[str, tuple[int, str, str]] | None = None,
                      forced: dict[str, AgentIdentity] | None = None) -> dict[str, AgentIdentity]:
         """Assign each agent its permanent ID and incarnation for this run.
 
@@ -134,7 +135,8 @@ class AgentRegistry:
                     number, reason = ident.incarnation, ident.reason
                 else:
                     uid = (known_uids or {}).get(spec.handle) or self.lookup(org, spec.handle)
-                    previous = self.latest_incarnation(uid) if uid else None
+                    previous = (tuple((known_previous or {})[spec.handle]) if spec.handle in (known_previous or {})
+                                else self.latest_incarnation(uid) if uid else None)
                     if uid is None:
                         uid = str(ULID())
                         self._conn.execute("INSERT INTO agents VALUES (?,?,?,?)", (uid, org, spec.handle, started_at))

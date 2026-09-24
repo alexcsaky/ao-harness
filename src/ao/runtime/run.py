@@ -124,6 +124,20 @@ class Lineage:
     reset_memory: tuple[str, ...] = ()
 
 
+def _carry_inbox(src: Path, new_run_id: str, clock: Clock) -> list[dict[str, Any]]:
+    """Items Alex sent to a run that crashed before picking them up move to the resumed run."""
+    if not (src / "inbox.db").exists():
+        return []
+    ib = Inbox(src)
+    try:
+        items = ib.pending()
+        for it in items:
+            ib.mark_consumed(it["id"], iso(clock.now()), f"moved to {new_run_id}")
+    finally:
+        ib.close()
+    return items
+
+
 def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clock: Clock) -> dict[str, Any]:
     """Read the source run, export its final state, and append a forward link to it."""
     src = lineage.source_dir
@@ -161,7 +175,12 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
         src_store.close()
     return {"mode": lineage.mode, "source_run_id": manifest["run_id"], "source_final_seq": fwd.seq,
             "source_final_hash": fwd.hash, "reset_memory": sorted(lineage.reset_memory),
-            "source_agents": manifest.get("agents") or {}, "state": exported, "file_blobs": file_blobs}
+            "source_agents": manifest.get("agents") or {}, "state": exported, "file_blobs": file_blobs,
+            # Previous incarnation per agent, from the source run itself (not the registry, which may be
+            # missing or have seen other runs since).
+            "source_previous": {h: (v["incarnation"], manifest["models"][h]["provider"], manifest["models"][h]["model_id"])
+                                for h, v in (manifest.get("agents") or {}).items() if h in manifest["models"]},
+            "inbox_items": _carry_inbox(src, new_run_id, clock) if lineage.mode == "resume" else []}
 
 
 async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, clock: Clock,
@@ -183,7 +202,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             mode=imported["mode"] if imported else "fresh",
             agents=[AgentSpecLite(a.id, a.model.provider, a.model.model_id) for a in cond.agents],
             reset_memory=imported["reset_memory"] if imported else (),
-            known_uids={h: v["agent_uid"] for h, v in imported["source_agents"].items()} if imported else None)
+            known_uids={h: v["agent_uid"] for h, v in imported["source_agents"].items()} if imported else None,
+            known_previous=imported["source_previous"] if imported else None)
     finally:
         registry.close()
     store = EventStore(run_dir, run_id=run_id, condition_id=cond.condition_id, timezone=cond.org.timezone,
@@ -230,6 +250,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                              warn_fraction=cond.budget.warn_fraction, price_table=lc.price_table,
                              tz=cond.org.timezone, clock=clock, log=rec)
         budget.seed(state.spend_day, state.spend_agent_day)  # empty unless this run continues another
+        if imported and imported["mode"] == "resume":
+            budget.spent.run += state.spend_run  # the run cap covers the whole interrupted-and-resumed run
         hooks.budget, hooks.state, hooks.rec = budget, state, rec
 
         def make_runtime(sub_id: str, tools: list[str], model_spec: Any, sub: dict[str, Any]) -> AgentRuntime:
@@ -257,8 +279,13 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             hooks.schedulers[a.id] = AgentScheduler(a.id, a.schedule, cond.org.timezone, clock, wake, log,
                                                     ignore_hours=ignore_hours)
             hooks.schedulers[a.id].state = schedule_state_from(state.schedule.get(a.id))
+            if state.pending_items().get(a.id):  # addressed before a hand-over and not yet seen: wake for it
+                hooks.schedulers[a.id].state.pending_mention = True
 
         inbox = Inbox(run_dir)
+        for it in (imported or {}).get("inbox_items", []):
+            inbox.add(created_at=it["created_at"], kind=it["kind"], text=it["text"], to_agent=it["to_agent"],
+                      question_id=it["question_id"])
 
         async def poll_inbox() -> None:
             while True:

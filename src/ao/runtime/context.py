@@ -157,8 +157,10 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
     else:
         parts.append("(none yet)")
 
-    addressed = [m for m in msgs if m.seq > wake.previous_wake_seq and m.sender != agent_id
-                 and (agent_id in _mentions_of(state, m.event_id))]
+    addressed = [m for m in msgs if m.sender != agent_id and (agent_id in _mentions_of(state, m.event_id))
+                 and (m.seq > wake.previous_wake_seq
+                      # carried over from an earlier run, still unseen by this agent
+                      or (agent_id in m.pending_for and m.seq >= wake.previous_wake_seq))]
     parts += ["", "# Items addressed to you since your last wake"]
     parts += [f"- message {m.event_id} from {names.get(m.sender, m.sender)}" for m in addressed] or ["(none)"]
     return "\n".join(parts)

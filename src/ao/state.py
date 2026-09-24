@@ -32,6 +32,8 @@ class ChannelMessage:
     visible_to: list[str]
     channel: str = "team"  # 'team' | 'dm'
     to: str | None = None  # recipient of a DM
+    pending_for: tuple[str, ...] = ()  # imported: agents it was addressed to who had not woken since
+    imported: bool = False  # came from an earlier run via state_import
 
 
 @dataclass
@@ -66,6 +68,8 @@ class HarnessState:
     subagents: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<parent>.sub<n>" -> record
     questions: dict[str, dict[str, Any]] = field(default_factory=dict)  # Q<n> -> question to Alex
     proposals: dict[str, dict[str, Any]] = field(default_factory=dict)  # P<n> -> proposal to Alex
+    wake_seq: dict[str, int] = field(default_factory=dict)  # agent -> seq of its latest wake_started
+    spend_run: float = 0.0  # settled spend of this run (plus the interrupted run's, after a resume)
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -76,16 +80,18 @@ class HarnessState:
         self.last_seq = ev.seq
         p = ev.payload
         if ev.type == "state_import":
-            self._import(p["state"], ev.seq)
+            self._import(p["state"], ev.seq, p.get("mode"))
         elif ev.type == "wake_started":
             s = self._sched(ev.agent_id)
             s["last_start"], s["sleep_until"] = p["wake_time"], None
+            self.wake_seq[ev.agent_id] = ev.seq
             day = ev.business_ts[:10]
             s["wakes_by_date"][day] = s["wakes_by_date"].get(day, 0) + 1
         elif ev.type == "wake_ended":
             self._sched(ev.agent_id)["last_end"] = ev.wall_ts
         elif ev.type == "budget_settle":
             self.spend_day[p["day"]] = self.spend_day.get(p["day"], 0.0) + p["usd"]
+            self.spend_run += p["usd"]
             if ev.agent_id is not None:
                 per = self.spend_agent_day.setdefault(ev.agent_id, {})
                 per[p["day"]] = per.get(p["day"], 0.0) + p["usd"]
@@ -179,16 +185,35 @@ class HarnessState:
             "files": {k: dict(v) for k, v in self.files.items()},
             "questions": {k: dict(v) for k, v in self.questions.items()},
             "proposals": {k: dict(v) for k, v in self.proposals.items()},
+            "subagents": {k: dict(v) | ({"status": "lost_at_handover"} if v["status"] == "running" else {})
+                          for k, v in self.subagents.items()},
+            "pending": self.pending_items(),
+            "spend_run": round(self.spend_run, 8),
         }
 
-    def _import(self, st: dict[str, Any], seq: int) -> None:
+    def pending_items(self) -> dict[str, list[str]]:
+        """Messages addressed to each agent (mention or DM) that arrived after its latest wake started."""
+        out: dict[str, list[str]] = {}
+        for m in self.channel:
+            # For imported messages only the source run's record of what was pending counts.
+            for a in ([] if m.imported else self.mentions.get(m.event_id, [])):
+                if a != m.sender and m.seq > self.wake_seq.get(a, 0):
+                    out.setdefault(a, []).append(m.event_id)
+            for a in m.pending_for:  # still pending from an earlier hand-over
+                if m.seq >= self.wake_seq.get(a, 0) and m.event_id not in out.get(a, []):
+                    out.setdefault(a, []).append(m.event_id)
+        return out
+
+    def _import(self, st: dict[str, Any], seq: int, mode: str | None = None) -> None:
         # Imported items take the import event's seq: they all predate this run.
         for a, blocks in st["memory"].items():
             self.memory[a] = {k: MemoryBlock(b["content"], b["version"], b["event_id"]) for k, b in blocks.items()}
+        pending = st.get("pending", {})
         for m in st["channel"]:
+            waiting = tuple(sorted(a for a, ids in pending.items() if m["event_id"] in ids))
             self.channel.append(ChannelMessage(m["event_id"], seq, m["sender"], m["sender_kind"], m["text"],
                                                m["business_ts"], m["visible_to"], m.get("channel", "team"),
-                                               m.get("to")))
+                                               m.get("to"), waiting, True))
             self.mentions[m["event_id"]] = list(m["mentions"])
         for a, recs in st["actions"].items():
             self.actions[a] = [ActionRecord(r["event_id"], seq, r["wake_id"], r["business_ts"], r["tool"], r["args"],
@@ -201,9 +226,11 @@ class HarnessState:
             per = self.spend_agent_day.setdefault(a, {})
             for d, v in days.items():
                 per[d] = per.get(d, 0.0) + v
+        if mode == "resume":  # a resumed run is the same logical run: its run-cap spend continues
+            self.spend_run += st.get("spend_run", 0.0)
         for cid, c in st.get("claims", {}).items():
             self.claims[cid] = dict(c)
-        for k in ("worklog", "toolkit", "files", "questions", "proposals"):
+        for k in ("worklog", "toolkit", "files", "questions", "proposals", "subagents"):
             getattr(self, k).update({i: dict(v) for i, v in st.get(k, {}).items()})
 
     @classmethod

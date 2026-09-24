@@ -189,6 +189,8 @@ class RuntimePolicy(Strict):
     wrap_up_steps: int = Field(default=3, ge=0)
     wrap_up_notice: str = ("[harness] This wake's context budget is reached. Save anything you will need to your "
                            "memory now, then end your turn. Your next wake starts fresh from your memory.")
+    subagent_wrap_up_notice: str = ("[harness] This task's context budget is reached. Give your result now as your "
+                                    "final message, saying what is unfinished.")
     consolidate_every_tool_calls: int | None = Field(default=None, gt=0)
     consolidation_notice: str = ("[harness] Consolidation point: update your memory blocks with what you have "
                                  "learned and decided so far, then carry on.")

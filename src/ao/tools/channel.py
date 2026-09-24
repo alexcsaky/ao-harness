@@ -79,7 +79,7 @@ async def post_message(args: PostArgs, ctx: Any) -> ToolOutcome:
     audience = router.channel_audience(com, ctx.agent_id, principal)
     # Only people who can see the message can be woken by a mention in it.
     mentions = [m for m in resolve_mentions(args.text, ctx.mention_names)
-                if router.EVERYONE in audience or m in audience]
+                if m != ctx.agent_id and (router.EVERYONE in audience or m in audience)]
     ev = ctx.emit("message", {
         "channel": "team", "sender": ctx.agent_id, "sender_kind": "agent", "text": args.text,
         "mentions": mentions, "visible_to": audience, "topology": com.topology, "thread": None,

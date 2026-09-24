@@ -354,7 +354,8 @@ class AgentRuntime:
                 results_blocks.append(self.adapter.tool_result(tu.id, out.content, out.is_error))
                 ends = ends or out.ends_wake
             notes = self._notices(len(steps) + 1, result.usage, len(parsed.tool_calls), wrap, info.wake_id, parent)
-            if wrap["step"] is None and self.lc.condition.runtime.wrap_up_notice in notes:
+            rt = self.lc.condition.runtime
+            if wrap["step"] is None and (rt.subagent_wrap_up_notice if self.sub else rt.wrap_up_notice) in notes:
                 wrap["step"] = len(steps) + 1
             steps.append(Step(parsed.assistant_content, results_blocks, tuple(notes)))
             if ends:
@@ -375,9 +376,10 @@ class AgentRuntime:
         if rt.wake_context_budget_tokens and wrap["step"] is None:
             used = self.adapter.context_tokens(usage)
             if used >= rt.wake_context_budget_tokens:
-                notes.append(("wrap_up", rt.wrap_up_notice, {"context_tokens": used,
-                                                             "budget_tokens": rt.wake_context_budget_tokens}))
-        if rt.consolidate_every_tool_calls:
+                text = rt.subagent_wrap_up_notice if self.sub else rt.wrap_up_notice  # subagents have no memory
+                notes.append(("wrap_up", text, {"context_tokens": used,
+                                                "budget_tokens": rt.wake_context_budget_tokens}))
+        if rt.consolidate_every_tool_calls and not self.sub:
             total = len(self.state.actions.get(self.agent_id, []))
             n = rt.consolidate_every_tool_calls
             if total // n > (total - n_calls) // n:
