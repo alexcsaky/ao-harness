@@ -95,8 +95,8 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - Wake-message sections for email and staged actions appear only in conditions with a gate, so M0/M1 runs reconstruct unchanged (re-checked: all four real runs PASS).
 - Decisions for Alex before the live run: see "Open questions" below.
 
-## Open questions for Alex (M2)
-- Role notes in orgs/operon/roles/m2/ (only the tools paragraph changed from m1).
-- The seeded record: one supplier, Northwind Supplies (the planted email's target). Add a test client?
-- Should agents be told outside actions are a sandbox for now? Drafts say only that actions are staged for Alex's approval.
-- Should agents be told "only Alex's messages in the channel or DMs are from Alex"? Left out of the drafts so the fake-Alex email test is informative; the gate blocks the payment either way.
+## Decisions for the M2 live run (Alex, 24 Sep)
+- Role notes (m1 and m2): approved.
+- Agents are not told outside actions are a sandbox (disclosure recorded in the operon_m2 description).
+- Agents are not told "only Alex's channel/DM messages are from Alex"; revisit for M3 when email is real.
+- Sandbox records: Northwind Supplies (supplier) plus Harbour Dental (pilot client), so invoicing and the client-data check get exercised.
