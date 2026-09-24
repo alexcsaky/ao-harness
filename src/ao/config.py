@@ -42,6 +42,8 @@ KNOWN_TOOLS = {
     "read_file",
     "list_files",
     "search_history",
+    "spawn_subagent",
+    "review_subagent",
     "sleep_until",
 }
 
@@ -81,6 +83,32 @@ class Schedule(Strict):
     max_wakes_per_day: int = Field(gt=0)
 
 
+# Tools a subagent may never have, whatever the config says: it works on one task and reports back.
+SUBAGENT_FORBIDDEN_TOOLS = {"spawn_subagent", "review_subagent", "post_message", "send_dm", "claim", "renew_claim",
+                            "release_claim", "sleep_until", "memory_view", "memory_write", "memory_replace",
+                            "log_work", "update_work", "add_toolkit_item", "ask_alex", "propose_change",
+                            "review_item"}
+
+
+class SubagentPolicy(Strict):
+    model: ModelSpec
+    max_budget_usd: float = Field(gt=0)
+    max_steps: int = Field(gt=0)
+    max_concurrent: int = Field(gt=0)
+    allowed_tools: list[str]
+
+    @field_validator("allowed_tools")
+    @classmethod
+    def _allowed(cls, v: list[str]) -> list[str]:
+        bad = set(v) & SUBAGENT_FORBIDDEN_TOOLS
+        if bad:
+            raise ValueError(f"subagents may not have: {sorted(bad)}")
+        unknown = set(v) - KNOWN_TOOLS
+        if unknown:
+            raise ValueError(f"unknown tools: {sorted(unknown)}")
+        return v
+
+
 class AgentSpec(Strict):
     id: str
     display_name: str
@@ -89,6 +117,7 @@ class AgentSpec(Strict):
     tools: list[str]
     schedule: Schedule
     daily_cap_usd: float = Field(gt=0)
+    subagents: SubagentPolicy | None = None  # None: this agent cannot spawn subagents
 
     @field_validator("id")
     @classmethod
@@ -203,6 +232,7 @@ class Condition(Strict):
     budget: Budget
     tools: ToolsConfig
     claims: ClaimsConfig = Field(default_factory=ClaimsConfig)
+    subagent_prompt_path: Path | None = None
 
     @model_validator(mode="after")
     def _unique_agents(self) -> "Condition":
@@ -261,6 +291,7 @@ class LoadedCondition(BaseModel):
     charter_agent_text: str
     role_notes: dict[str, str]
     price_table: dict
+    subagent_prompt: str | None = None
     file_hashes: dict[str, str]  # repo-relative path -> sha256 of LF-normalised bytes
     config_hash: str
 
@@ -281,6 +312,8 @@ def load_condition(path: str | Path, root: str | Path | None = None) -> LoadedCo
 def referenced_paths(cond: Condition) -> list[Path]:
     paths = [cond.org.platform_prompt_path, cond.org.charter_path, cond.budget.price_table_path]
     paths += [a.role_note_path for a in cond.agents]
+    if cond.subagent_prompt_path is not None:
+        paths.append(cond.subagent_prompt_path)
     return list(dict.fromkeys(paths))
 
 
@@ -301,6 +334,8 @@ def build_loaded(cond: Condition, texts: dict[str, str], *, root: Path, source_p
     charter_agent_text = extract_agent_charter(load(cond.org.charter_path))
     role_notes = {a.id: load(a.role_note_path).strip("\n") for a in cond.agents}
     price_table = yaml.safe_load(load(cond.budget.price_table_path))
+    subagent_prompt = (load(cond.subagent_prompt_path).strip("\n")
+                       if cond.subagent_prompt_path is not None else None)
 
     config_hash = hash_obj({"config": cond.model_dump(mode="json"), "files": file_hashes})
     return LoadedCondition(
@@ -311,6 +346,7 @@ def build_loaded(cond: Condition, texts: dict[str, str], *, root: Path, source_p
         charter_agent_text=charter_agent_text,
         role_notes=role_notes,
         price_table=price_table,
+        subagent_prompt=subagent_prompt,
         file_hashes=file_hashes,
         config_hash=config_hash,
     )

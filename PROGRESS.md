@@ -14,7 +14,7 @@
 - [x] 11. Dry runs (23 Sep): Haiku smoke test passed; Opus runs 20260923-221908-qxxnf7 (10 min, 13 calls, $0.68) and 20260923-222258-xhe8mb (12 min, 2 wakes, 15 calls, $0.73). verify PASS, reconstruct 13/13 and 15/15, 1h system cache read across wakes confirmed.
 - [x] 12. Subagent review: 2 crash bugs (unicode), PII tagging gap, 4 minor; all fixed with tests (commit 0dbcf9e)
 - [x] 12b. Continuous-work check (run 20260923-224021-06vt5h, 15 min): 2 wakes of 23 and 16 steps, no sleep_until, $2.25 total ($2.03 model + $0.22 Exa). verify PASS, reconstruct 39/39. Self-directed work stayed on-charter (samples, prospect list, price proposal, call script; no contact).
-- [~] 13. Acceptance run started 23 Sep 23:38 UTC: runs/20260923-233805-r0j9cj. TODO: verify, reconstruct, then compare the Console cost for 23-24 Sep UTC with `ao cost-by-day` + $0.00141 (Haiku smoke).
+- [~] 13. Acceptance run runs/20260923-233805-r0j9cj (23:38-00:38 UTC): full hour, 3 wakes, 56 calls; verify PASS, reconstruct 56/56 PASS; harness cost $2.51588 model + $0.273 Exa. TODO (Alex): Console cost for the ao-harness workspace on 23 and 24 Sep UTC -> compare with `ao cost-by-day` + $0.00141 (Haiku smoke).
 
 ## Implementation notes (differences from PLAN.md detail)
 - No separate `spend` table: spend is computed from `model_call` and `budget_settle` events (`ao cost`), so there is one source of truth.
