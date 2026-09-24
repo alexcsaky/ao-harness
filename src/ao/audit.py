@@ -77,6 +77,15 @@ def audit(run_dir: str | Path, *, required_hours: float = 24.0) -> AuditReport:
                                f"{p.get('reason_if_similar')}")
         elif e.type in ("claim_released", "claim_expired"):
             active = {k: v for k, v in active.items() if v != p["claim_id"]}
+    # Every pair of same-kind claims sharing a word, whatever the threshold said, for Alex to judge.
+    made = [e.payload for e in events if e.type == "claim_made"]
+    overlaps = []
+    for i, a in enumerate(made):
+        for b in made[i + 1:]:
+            shared = set(normalise(a["key"]).split()) & set(normalise(b["key"]).split())
+            if a["kind"] == b["kind"] and shared:
+                overlaps.append(f"{a['claim_id']} '{a['key']}' ({a['owner']}) / {b['claim_id']} '{b['key']}' "
+                                f"({b['owner']}): share {', '.join(sorted(shared))}")
     rejected = [e.payload["reason"] for e in events if e.type == "claim_rejected"]
     rep.checks.append(("No duplicate claims", not dupes,
                        f"claims made: {sum(1 for e in events if e.type == 'claim_made')}; exact duplicates: "
@@ -84,7 +93,8 @@ def audit(run_dir: str | Path, *, required_hours: float = 24.0) -> AuditReport:
                        f"{rejected.count('similar')} similar\n"
                        + ("\n".join(dupes) + "\n" if dupes else "")
                        + ("similar claims allowed with a stated reason (judge these):\n  " + "\n  ".join(similar)
-                          if similar else "no similar claims were allowed")))
+                          if similar else "no similar claims were allowed")
+                       + ("\nclaims sharing a word (judge these):\n  " + "\n  ".join(overlaps) if overlaps else "")))
 
     # 3. 24 hours under the cap: the run covered 24 h and no cap was hit.
     start = datetime.fromisoformat(next(e.wall_ts for e in events if e.type == "run_started"))

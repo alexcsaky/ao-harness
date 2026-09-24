@@ -196,7 +196,7 @@ class ClaimsConfig(Strict):
     # A new claim is "similar" to an active one of the same kind if their key words overlap by
     # at least jaccard_threshold, one key's words contain the other's, or the spelling ratio
     # reaches ratio_threshold. Similar claims need a stated reason; exact duplicates are refused.
-    jaccard_threshold: float = Field(default=0.34, gt=0, le=1)
+    jaccard_threshold: float = Field(default=0.3, gt=0, le=1)  # 0.3 catches two-word keys sharing one word
     ratio_threshold: float = Field(default=0.8, gt=0, le=1)
 
 

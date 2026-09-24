@@ -20,6 +20,11 @@ def test_similarity_rules():
     assert sim("property management", "residential property management")  # containment
     assert sim("dental practices", "dental practice admin")
     assert sim("freight brokers", "freight brokerage")  # close spelling
+    # Two-word keys sharing one word (review finding: these used to slip through at 0.333 < 0.34).
+    for a, b in [("dental practices", "dental offices"), ("dental clinics", "dental practices"),
+                 ("HVAC contractors", "HVAC companies"), ("veterinary clinics", "vet clinics"),
+                 ("recruitment agencies", "staffing agencies")]:
+        assert sim(a, b), (a, b)
     assert not sim("property management", "event venues")
     assert not sim("trades quoting", "nonprofit grants")
 
