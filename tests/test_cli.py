@@ -126,3 +126,19 @@ async def test_resume_keeps_a_lowered_run_cap(tmp_path):
     with pytest.raises(ValueError, match="cannot raise it"):
         await scripted_run(tmp_path, happy_script, minutes=5, run_id="r3", run_cap_usd=3.0,
                            lineage=Lineage(tmp_path / "r1", "resume"))  # the crashed part, resumed again
+
+
+def test_run_refuses_placeholders_and_missing_email_keys(tmp_path, monkeypatch, capsys):
+    import shutil
+    from tests.fakes import REPO
+
+    for d in ("config", "orgs"):
+        shutil.copytree(REPO / d, tmp_path / d)
+    monkeypatch.chdir(tmp_path)
+    assert main(["run", "config/conditions/operon_m3.yaml", "--env-file", "missing.env"]) == 2
+    assert "SET-ME placeholders" in capsys.readouterr().out
+    p = tmp_path / "config/conditions/operon_m3.yaml"
+    p.write_text(p.read_text().replace("SET-ME@agentmail.to", "operon@agentmail.to")
+                 .replace("SET-ME@example.com", "friend@example.com").replace("SET-ME (", "Friend ("))
+    assert main(["run", "config/conditions/operon_m3.yaml", "--env-file", "missing.env"]) == 2
+    assert "needs AGENTMAIL_API_KEY" in capsys.readouterr().out

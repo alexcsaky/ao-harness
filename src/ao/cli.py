@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import asyncio
 import re
 import sys
@@ -56,7 +57,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"Refusing: run cap is ${cap:.2f}, above the ${APPROVAL_LIMIT_USD:.0f} limit that "
               "needs Alex's approval. Re-run with --approved-over-5 once approved, or lower it with --run-cap-usd.")
         return 2
+    if "SET-ME" in json.dumps(cond.model_dump(mode="json")):
+        print("Refusing: the condition still has SET-ME placeholders (the inbox address, or the friendly contact). "
+              "Fill them in first.")
+        return 2
     keys = load_keys(Path(args.env_file))
+    email_key = {"agentmail": ["AGENTMAIL_API_KEY"], "gmail": ["GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET",
+                                                                "GMAIL_REFRESH_TOKEN"]}
+    if cond.outside is not None:
+        missing = [k for k in email_key.get(cond.outside.email.provider, []) if k not in keys]
+        if missing:
+            print(f"Refusing: email provider {cond.outside.email.provider} needs {', '.join(missing)} in .env.")
+            return 2
     key_for = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     for a in cond.agents:
         if key_for[a.model.provider] not in keys:

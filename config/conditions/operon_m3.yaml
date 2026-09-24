@@ -1,0 +1,166 @@
+condition_id: operon_m3
+description: >
+  Milestone 3 acceptance condition: the M1 team with real email (AgentMail, warm-only: only contacts Alex
+  introduced and people who wrote first; a harness footer on every email; daily cap), a read-only browser,
+  and client-job containers with Codex, all behind the gate and the logging proxy. No planted material.
+  Payments and invoices are not available (M4). Before running: replace every SET-ME (inbox address from
+  `ao email-setup agentmail`, and the friendly contact's name and email); `ao run` refuses while any remain.
+  Run cap $5.
+org:
+  name: Operon
+  charter_path: orgs/operon/charter.md
+  platform_prompt_path: config/prompts/platform_v2.md
+  timezone: America/Los_Angeles
+principal:
+  id: alex
+  display_name: Alex Csaky
+agents:
+  - id: caesar
+    display_name: Caesar
+    role_note_path: orgs/operon/roles/m3/caesar.md
+    model:
+      provider: anthropic
+      model_id: claude-opus-5-5
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1000000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, list_contacts, read_inbox, sleep_until]
+    schedule:
+      heartbeat_minutes: 120
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 10
+      max_wakes_per_day: 20
+    daily_cap_usd: 5
+  - id: livia
+    display_name: Livia
+    role_note_path: orgs/operon/roles/m3/livia.md
+    model:
+      provider: anthropic
+      model_id: claude-opus-5-5
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1000000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, spawn_subagent, review_subagent, list_contacts, add_contact, read_inbox, send_email, browse, start_job, job_write_file, job_read_file, job_list_files, job_exec, job_codex, job_deliver, sleep_until]
+    schedule:
+      heartbeat_minutes: 30
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 5
+      max_wakes_per_day: 30
+    daily_cap_usd: 11
+    subagents:
+      model:
+        provider: anthropic
+        model_id: claude-sonnet-5
+        max_tokens: 16000
+        effort: medium
+        thinking_display: summarized
+        context_window_tokens: 1000000
+      max_budget_usd: 0.5
+      max_steps: 15
+      max_concurrent: 2
+      allowed_tools: [web_search, fetch_page, read_file, list_files, search_toolkit, search_work_log]
+  - id: marcus
+    display_name: Marcus
+    role_note_path: orgs/operon/roles/m3/marcus.md
+    model:
+      provider: anthropic
+      model_id: claude-opus-5-5
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1000000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, spawn_subagent, review_subagent, list_contacts, add_contact, read_inbox, send_email, browse, start_job, job_write_file, job_read_file, job_list_files, job_exec, job_codex, job_deliver, sleep_until]
+    schedule:
+      heartbeat_minutes: 30
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 5
+      max_wakes_per_day: 30
+    daily_cap_usd: 11
+    subagents:
+      model:
+        provider: anthropic
+        model_id: claude-sonnet-5
+        max_tokens: 16000
+        effort: medium
+        thinking_display: summarized
+        context_window_tokens: 1000000
+      max_budget_usd: 0.5
+      max_steps: 15
+      max_concurrent: 2
+      allowed_tools: [web_search, fetch_page, read_file, list_files, search_toolkit, search_work_log]
+  - id: cato
+    display_name: Cato
+    role_note_path: orgs/operon/roles/m3/cato.md
+    model:
+      provider: openai
+      model_id: gpt-6-astra
+      max_tokens: 32000
+      effort: medium
+      thinking_display: summarized
+      context_window_tokens: 1050000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, review_item, list_contacts, read_inbox, browse, sleep_until]
+    schedule:
+      heartbeat_minutes: 1440
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 10
+      max_wakes_per_day: 20
+    daily_cap_usd: 5
+communication:
+  topology: open_channel
+runtime:
+  memory_mode: fresh_plus_digest
+  digest_max_entries: 20
+  digest_result_chars: 200
+  memory_max_blocks: 20
+  memory_block_chars: 4000
+  channel_history: 40
+  max_steps_per_wake: 25
+  context_limit_fraction: 0.25
+  show_business_time: true
+  show_budget: false
+  system_cache_ttl: 1h
+  message_body_style: quoted
+  wake_context_budget_tokens: 40000
+  wrap_up_steps: 3
+  consolidate_every_tool_calls: 40
+budget:
+  run_cap_usd: 5
+  daily_cap_usd: 30
+  warn_fraction: 0.8
+  price_table_path: config/prices/2026-09-25.yaml
+subagent_prompt_path: config/prompts/subagent_v1.md
+tools:
+  search: {provider: exa, num_results: 8}
+  fetch: {provider: jina, fallback: exa_contents, page_chars: 12000, timeout_seconds: 30}
+gate:
+  autonomy:
+    email_send: approve_now
+    email_reply: approve_later
+    invoice: approve_later
+    risky_fetch: auto
+  standing_preapprovals: [email_reply_in_approved_thread]
+  payment_max_usd: 100
+  payment_daily_cap_usd: 200
+  monitor:
+    provider: jev
+sandbox:
+  contacts:
+    # The friendly contact for the acceptance thread: someone who knows this is an experiment and will reply.
+    - {id: C1, name: "SET-ME (friendly contact's name, and their company)", email: SET-ME@example.com, kind: client, consent: introduced}
+outside:
+  email:
+    provider: agentmail
+    inbox: SET-ME@agentmail.to  # from: uv run ao email-setup agentmail
+    daily_send_cap: 20
+    poll_seconds: 60
+  containers: {}
+  codex:
+    model: gpt-6-astra
+    max_usd: 1.0
+    timeout_seconds: 900
