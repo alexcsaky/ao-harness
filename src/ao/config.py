@@ -419,6 +419,7 @@ class EmailConfig(Strict):
     daily_send_cap: int = Field(default=20, gt=0)  # emails per business day, replies included
     poll_seconds: float = Field(default=60, gt=0)  # how often inbound mail is fetched
     api_base: str | None = None  # override for tests
+    token_url: str | None = None  # override for tests (Gmail OAuth)
 
     @model_validator(mode="after")
     def _cold(self) -> "EmailConfig":

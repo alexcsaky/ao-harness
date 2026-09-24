@@ -236,8 +236,16 @@ def cmd_email_setup(args: argparse.Namespace) -> int:
         print(f"Created inbox {data.get('inbox_id')} ({data.get('email', data.get('inbox_id'))}).")
         print("Put it in the condition: outside: {email: {provider: agentmail, inbox: <that address>}}")
         return 0
-    print("Gmail setup arrives in the next step.")
-    return 2
+    from ao.outside.gmail_auth import run_consent
+
+    cid, secret = keys.get("GMAIL_CLIENT_ID"), keys.get("GMAIL_CLIENT_SECRET")
+    if not (cid and secret):
+        print("Add GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET to .env first (Google Cloud console -> APIs & Services ->"
+              " Credentials -> OAuth client ID, type Desktop app; enable the Gmail API).")
+        return 2
+    print("A browser window will open. Sign in with Operon's Workspace account and allow send + read.")
+    print(run_consent(cid, secret, Path(args.env_file)))
+    return 0
 
 
 def cmd_boundary(args: argparse.Namespace) -> int:

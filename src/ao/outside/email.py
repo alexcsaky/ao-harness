@@ -161,4 +161,10 @@ def make_provider(cfg: Any, *, world: SandboxWorld, clock: Any, http: Any, keys:
         from ao.outside.agentmail import AgentMailProvider
 
         return AgentMailProvider(http, keys.get("AGENTMAIL_API_KEY"), cfg.inbox, base=cfg.api_base)
-    raise ValueError(f"email provider {cfg.provider!r} is not available yet")
+    if cfg.provider == "gmail":
+        from ao.outside.gmail import GmailProvider
+
+        return GmailProvider(http, address=cfg.inbox, client_id=keys.get("GMAIL_CLIENT_ID"),
+                             client_secret=keys.get("GMAIL_CLIENT_SECRET"), refresh_token=keys.get("GMAIL_REFRESH_TOKEN"),
+                             clock=clock, base=cfg.api_base, token_url=getattr(cfg, "token_url", None))
+    raise ValueError(f"unknown email provider {cfg.provider!r}")

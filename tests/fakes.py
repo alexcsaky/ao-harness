@@ -37,13 +37,15 @@ def jev_response(request: httpx2.Request, jev) -> httpx2.Response:
     return httpx2.Response(200, json=out)
 
 
-def web_handler(calls: list, jev=None, agentmail=None):
+def web_handler(calls: list, jev=None, agentmail=None, gmail=None):
     def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append((request.method, str(request.url)))
         if request.url.host == "api.typesafe.ai":
             return jev_response(request, jev)
         if agentmail is not None and request.url.host in ("api.agentmail.test", "cdn.agentmail.test"):
             return agentmail.handle(request)
+        if gmail is not None and request.url.host in ("gmail.test", "oauth.test"):
+            return gmail.handle(request)
         if request.url.host == "api.exa.ai" and request.url.path == "/search":
             body = json.loads(request.content)
             return httpx2.Response(200, json={
@@ -88,15 +90,17 @@ async def team_run(tmp_path: Path, scripts: dict, *, minutes: float = 60, cond_p
     lc = kw.pop("lc", None) or load_condition(cond_path, root=REPO)
     jev = kw.pop("jev", None)
     agentmail = kw.pop("agentmail", None)  # a tests.fake_agentmail.FakeAgentMail
+    gmail = kw.pop("gmail", None)  # a tests.fake_gmail.FakeGmail
     during = kw.pop("during", None)  # async fn(clock, run_dir) run alongside, e.g. Alex acting in the UI
     calls: list = []
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls, jev, agentmail)))
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls, jev, agentmail, gmail)))
     models = {aid: (s if isinstance(s, FakeModelClient) else FakeModelClient(s)) for aid, s in scripts.items()}
     clock = SimClock(start)
     try:
         coro = run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=clock, models=models,
                    keys={"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k", "TYPESAFE_API_KEY": "k",
-                         "AGENTMAIL_API_KEY": "test-agentmail-key"},
+                         "AGENTMAIL_API_KEY": "test-agentmail-key", "GMAIL_CLIENT_ID": "cid",
+                         "GMAIL_CLIENT_SECRET": "secret", "GMAIL_REFRESH_TOKEN": "test-refresh"},
                    http=http, run_id=run_id, **kw)
         if during is None:
             result = await coro
