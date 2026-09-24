@@ -45,6 +45,8 @@ class ContainerBackend(Protocol):
 
     def image_digest(self, image: str) -> str | None: ...
 
+    def remove(self, container: str) -> None: ...
+
     def stop_run(self, run_id: str) -> None: ...
 
 
@@ -147,6 +149,9 @@ class DockerBackend:
         except Exception:
             return None
 
+    def remove(self, container: str) -> None:
+        self.client.containers.get(container).remove(force=True)
+
     def stop_run(self, run_id: str) -> None:
         for ct in self.client.containers.list(all=True, filters={"label": f"ao.run={run_id}"}):
             ct.remove(force=True)
@@ -190,8 +195,9 @@ class ContainerManager:
             return self.containers[name]
         caller = f"codex-{name}" if codex else name
         env = proxy_env(caller, self.key_secret if codex else "x")
-        if codex:
-            env["OPENAI_API_KEY"] = "sk-dummy-replaced-by-the-proxy"
+        if codex:  # Codex needs a key to start; the proxy replaces it with the real one on the way out
+            env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = "sk-dummy-replaced-by-the-proxy"
+            env["CODEX_HOME"] = "/tmp/codex-home"  # empty: no user config, rules or history
         cid = self.backend.start_container(self.run_id, name, image=image, workspace=workspace, env=env,
                                            command=command)
         self.containers[name] = cid

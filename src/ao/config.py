@@ -63,6 +63,7 @@ KNOWN_TOOLS = {
     "job_list_files",
     "job_exec",
     "job_deliver",
+    "job_codex",
 }
 
 # Outside-world action classes (M2). Every gated tool declares one.
@@ -122,7 +123,8 @@ SUBAGENT_FORBIDDEN_TOOLS = {"spawn_subagent", "review_subagent", "post_message",
                             "release_claim", "sleep_until", "memory_view", "memory_write", "memory_replace",
                             "log_work", "update_work", "add_toolkit_item", "ask_alex", "propose_change",
                             "review_item", "add_contact", "read_inbox", "send_email", "pay", "create_invoice",
-                            "start_job", "job_write_file", "job_read_file", "job_list_files", "job_exec", "job_deliver"}
+                            "start_job", "job_write_file", "job_read_file", "job_list_files", "job_exec", "job_deliver",
+                            "job_codex"}
 
 
 class SubagentPolicy(Strict):
@@ -453,9 +455,24 @@ class ContainerConfig(Strict):
     output_chars: int = Field(default=12000, gt=500)  # stdout/stderr shown to the agent per call
 
 
+class CodexConfig(Strict):
+    """OpenAI's Codex CLI as a coding tool inside client jobs (M3). Its prompts are not ours; its trace is kept."""
+
+    model: str = "gpt-6-astra"  # must be in the price table under openai/
+    max_usd: float = Field(default=1.0, gt=0)  # reserved per run of Codex; the run stops being useful beyond this
+    timeout_seconds: float = Field(default=900, gt=0)
+
+
 class OutsideConfig(Strict):
     email: EmailConfig = Field(default_factory=EmailConfig)
     containers: ContainerConfig | None = None  # None: no job or browser containers in this condition
+    codex: CodexConfig | None = None  # None: no Codex (needs containers)
+
+    @model_validator(mode="after")
+    def _codex(self) -> "OutsideConfig":
+        if self.codex is not None and self.containers is None:
+            raise ValueError("outside.codex needs outside.containers")
+        return self
 
 
 GATED_TOOLS = {"send_email", "pay", "create_invoice"}

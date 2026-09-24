@@ -48,6 +48,9 @@ class FakeBackend:
     def image_digest(self, image):
         return f"{image}@sha256:fake"
 
+    def remove(self, container):
+        self.removed = getattr(self, "removed", []) + [container]
+
     def stop_run(self, run_id):
         self.stopped.append(run_id)
 

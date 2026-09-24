@@ -252,7 +252,7 @@ def cmd_docker_check(args: argparse.Namespace) -> int:
     from ao.config import ContainerConfig
     from ao.outside.docker_check import run_check
 
-    ok = run_check(ContainerConfig(), Path(args.work_dir), pull=not args.no_pull)
+    ok = run_check(ContainerConfig(), Path(args.work_dir), pull=not args.no_pull, build_codex=args.build_codex)
     return 0 if ok else 1
 
 
@@ -369,6 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     dc = sub.add_parser("docker-check", help="prove the job-container isolation works (pulls pinned images)")
     dc.add_argument("--work-dir", default="runs/_docker_check")
     dc.add_argument("--no-pull", action="store_true", help="fail instead of pulling missing images")
+    dc.add_argument("--build-codex", action="store_true", help="also build the Codex image (docker/codex.Dockerfile)")
     dc.set_defaults(func=cmd_docker_check)
 
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")

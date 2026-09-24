@@ -23,7 +23,7 @@ from ao.outside.containers import PROXY_NAME, PROXY_PORT, DockerBackend, proxy_e
 PROBE_URL = "https://example.com/"
 
 
-def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, say=print) -> bool:
+def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, build_codex: bool = False, say=print) -> bool:
     backend = DockerBackend(cfg)
     results: list[tuple[str, bool, str]] = []
     problem = backend.available()
@@ -37,6 +37,12 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, say=print) -> bool
             backend.client.images.pull(image)
             present = backend.image_digest(image) is not None
         results.append((f"image {image}", present, backend.image_digest(image) or "missing"))
+    if build_codex:
+        dockerfile = Path(__file__).resolve().parents[3] / "docker" / "codex.Dockerfile"
+        say(f"building {cfg.codex_image} from {dockerfile.name} (downloads Node and the pinned Codex CLI) ...")
+        backend.client.images.build(path=str(dockerfile.parent), dockerfile=dockerfile.name, tag=cfg.codex_image, rm=True)
+        out = backend.client.containers.run(cfg.codex_image, ["codex", "--version"], remove=True).decode().strip()
+        results.append((f"image {cfg.codex_image} (Codex CLI)", "0.156.1" in out, out[:80]))
     if not all(ok for _, ok, _ in results):
         return _report(results, say)
     run_id = f"check-{int(time.time())}"
