@@ -32,7 +32,7 @@ from ao.runtime.providers import Step, adapter_for
 from ao.state import HarnessState
 from ao.store.eventstore import Event, EventStore
 from ao.tools.claims import sweep_expired
-from ao.tools.registry import Registry
+from ao.tools.registry import Registry, ToolOutcome
 
 LogFn = Callable[..., Event]
 
@@ -59,6 +59,7 @@ class WakeContext:
     fetch_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
     budget_agent_id: str | None = None  # whose caps this spend counts against (the parent, for a subagent)
     _spawn: Callable[..., Any] | None = None
+    gate: Any = None  # ao.gate.gate.Gate when the condition has one (M2)
 
     def spawn(self, **kw: Any) -> Any:
         if self._spawn is None:
@@ -111,12 +112,14 @@ class WakeContext:
 class Recorder:
     """Appends to the store and keeps derived state in step. Bound-method friendly."""
 
-    def __init__(self, store: EventStore, state: HarnessState, incarnations: dict[str, int] | None = None):
+    def __init__(self, store: EventStore, state: HarnessState, incarnations: dict[str, int] | None = None,
+                 autonomy_table_version: str | None = None):
         self.store, self.state = store, state
         # Every event attributed to an agent carries its incarnation, whoever writes it
         # (runtime, scheduler, budget guard, tools).
         self.incarnations = incarnations or {}
         self.parents: dict[str, str] = {}  # subagent id -> parent agent id
+        self.autonomy_table_version = autonomy_table_version  # stamped on every event (brief section 8)
 
     def put_blob(self, data: bytes, media_type: str) -> str:
         return self.store.put_blob(data, media_type)
@@ -127,6 +130,7 @@ class Recorder:
             kw["incarnation"] = self.incarnations[agent]
         if agent in self.parents:  # every subagent event names its parent
             payload = {**payload, "parent_agent_id": self.parents[agent]}
+        kw.setdefault("autonomy_table_version", self.autonomy_table_version)
         ev = self.store.append(type, payload, **kw)
         self.state.apply(ev)
         return ev
@@ -213,7 +217,8 @@ class AgentRuntime:
                           _notify=self.hooks.notify_mention,
                           _snapshot=lambda: self.hooks.snapshot(self.budget_agent_id),
                           _on_budget=self._budget_hit, mention_names=self._mention_names(),
-                          budget_agent_id=self.budget_agent_id, _spawn=self.hooks.spawn_for(self.agent_id))
+                          budget_agent_id=self.budget_agent_id, _spawn=self.hooks.spawn_for(self.agent_id),
+                          gate=self.hooks.gate)
         try:
             end_reason, steps, cost = await self._loop(ctx, info, frozen, started)
         except asyncio.CancelledError:
@@ -239,6 +244,10 @@ class AgentRuntime:
         parent = started.event_id
         limit_tokens = int(self.model_spec.context_window_tokens * self.lc.condition.runtime.context_limit_fraction)
         while True:
+            blocked = self.state.blocked(self.agent_id)
+            if blocked:  # kill switch or pause: no further model calls in this wake
+                self._log("incident", {"kind": "wake_stopped", "reason": blocked}, info.wake_id)
+                return blocked, steps, total
             if len(steps) >= self.max_steps:
                 self._log("incident", {"kind": "step_limit", "steps": len(steps)}, info.wake_id)
                 return "step_limit", steps, total
@@ -341,7 +350,12 @@ class AgentRuntime:
             results_blocks, ends = [], False
             for tu in parsed.tool_calls:
                 before = self.state.agent_hash(self.agent_id)
-                out = await self.registry.run(tu.name, tu.args, ctx)
+                blocked = self.state.blocked(self.agent_id)
+                if blocked:  # paused or frozen after this call started: the call is recorded, its tools do not run
+                    out = ToolOutcome("Not permitted right now.", is_error=True, detail={"blocked": blocked},
+                                      digest=f"{tu.name} not run ({blocked})")
+                else:
+                    out = await self.registry.run(tu.name, tu.args, ctx)
                 after = self.state.agent_hash(self.agent_id)
                 tc = self._log("tool_call", {
                     "tool_use_id": tu.id, "name": tu.name, "args": tu.args,
@@ -408,3 +422,5 @@ class RuntimeHooks:
     def snapshot(self, agent_id: str) -> dict[str, Any]: ...
 
     def spawn_for(self, agent_id: str) -> Callable[..., Any] | None: ...
+
+    gate: Any = None

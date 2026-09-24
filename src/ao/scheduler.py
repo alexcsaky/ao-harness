@@ -120,6 +120,7 @@ class AgentScheduler:
         self._mention = asyncio.Event()
         self.stopped_reason: str | None = None
         self.next_decision: WakeDecision | None = None
+        self.is_blocked: Callable[[], bool] | None = None  # circuit breakers (M2)
 
     def notify_mention(self) -> None:
         self.state.pending_mention = True
@@ -150,6 +151,14 @@ class AgentScheduler:
 
     async def run(self, deadline: datetime) -> None:
         while not self.stopped_reason:
+            if self.is_blocked is not None and self.is_blocked():
+                # Paused or frozen: no wakes until Alex resumes (resume calls notify_mention).
+                self.next_decision = None
+                interrupted = await self._wait_until(deadline)
+                if self.stopped_reason or not interrupted:
+                    break
+                self._mention.clear()
+                continue
             now = self.clock.now()
             decision = next_wake_time(self.sched, self.tz, self.state, now, ignore_hours=self.ignore_hours)
             self.next_decision = decision
@@ -171,6 +180,8 @@ class AgentScheduler:
             if interrupted:
                 self._mention.clear()
                 continue  # recompute: a mention may allow an earlier wake
+            if self.is_blocked is not None and self.is_blocked():
+                continue  # paused while waiting: no wake
             actual = self.clock.now()
             late = actual - decision.at
             if late > timedelta(minutes=2 * self.sched.heartbeat_minutes):

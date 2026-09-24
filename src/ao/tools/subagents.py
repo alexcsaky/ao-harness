@@ -40,6 +40,13 @@ async def spawn_subagent(args: SpawnArgs, ctx: Any) -> ToolOutcome:
     if args.budget_usd > policy.max_budget_usd:
         return ToolOutcome(f"Budget too high: the limit per subagent is ${policy.max_budget_usd:.2f}.", is_error=True,
                            digest="spawn refused: budget")
+    if ctx.budget.exhausted_for(ctx.agent_id, args.budget_usd):
+        # Checked against what is left under the run, org-day and agent-day caps. (The subagent's calls are
+        # still reserved one by one; reserving the whole budget here as well would count it twice.)
+        ctx.emit("incident", {"kind": "subagent_budget_refused", "requested_usd": args.budget_usd,
+                              "budget": ctx.budget.snapshot(ctx.agent_id)})
+        return ToolOutcome("Budget too high: it is more than what is left under today's caps.", is_error=True,
+                           digest="spawn refused: over remaining cap")
     running = [s for s in ctx.state.subagents.values() if s["parent"] == ctx.agent_id and s["status"] == "running"]
     if len(running) >= policy.max_concurrent:
         return ToolOutcome(f"You already have {len(running)} subagents running (limit {policy.max_concurrent}).",

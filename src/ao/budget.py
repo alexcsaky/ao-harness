@@ -177,6 +177,7 @@ class BudgetGuard:
         self.held_usd = 0.0
         self._warned: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
+        self.on_settle: Callable[[str | None, float], None] | None = None  # e.g. the spend-rate circuit breaker
 
     def seed(self, spend_day: dict[str, float], spend_agent_day: dict[str, dict[str, float]]) -> None:
         """Carry settled spend from the run this one continues, so daily caps hold across runs.
@@ -240,6 +241,8 @@ class BudgetGuard:
         for scope, spent, cap in warnings:
             self.log("budget_warning", {"scope": scope, "spent_usd": round(spent, 6), "cap_usd": cap,
                                         "fraction": round(spent / cap, 4)}, agent_id=res.agent_id)
+        if self.on_settle is not None:
+            self.on_settle(res.agent_id, usd)
 
     def hold(self, res: Reservation, reason: str) -> None:
         """Keep a reservation counted against caps for a call that may have been billed

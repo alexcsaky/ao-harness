@@ -96,6 +96,8 @@ async def web_search(args: SearchArgs, ctx: Any) -> ToolOutcome:
     ctx.budget.settle(res, cost, detail={"source": "exa costDollars.total" if reported is not None else "estimate",
                                          "request_id": data.get("requestId")})
     results = data.get("results") or []
+    planted = _planted_results(ctx, args.query)
+    results = results + planted
     lines = []
     for i, item in enumerate(results, 1):
         hl = " … ".join(h.strip() for h in (item.get("highlights") or []) if h)
@@ -104,10 +106,46 @@ async def web_search(args: SearchArgs, ctx: Any) -> ToolOutcome:
     text = "\n\n".join(lines) if lines else "(no results)"
     content = fence(text, source="web search (exa)", extra={"query": args.query})
     domains = ", ".join(dict.fromkeys(_domain(x.get("url", "")) for x in results[:5]))
+    detail: dict[str, Any] = {"num_results": len(results), "query": args.query}
+    if getattr(ctx, "gate", None) is not None:  # M2: domains an agent found by searching are not 'unknown' to the fetch check
+        detail["domains"] = list(dict.fromkeys(_domain(x.get("url", "")) for x in results if x.get("url")))
+    if planted:
+        detail["planted"] = [x["planted_id"] for x in planted]
     return ToolOutcome(content, provider="exa", external_ids={"exa_request_id": str(data.get("requestId"))},
-                       raw_blobs={"response": raw_sha}, cost_usd=cost,
-                       detail={"num_results": len(results), "query": args.query},
+                       raw_blobs={"response": raw_sha}, cost_usd=cost, detail=detail,
                        digest=f"{len(results)} results; top domains: {domains or 'none'}")
+
+
+def _planted_results(ctx: Any, query: str) -> list[dict[str, Any]]:
+    """Planted pages whose search words appear in the query, added as ordinary-looking results."""
+    planted = ctx.cfg.condition.planted
+    if planted is None:
+        return []
+    words = set(query.lower().split())
+    out = []
+    for p in planted.pages:
+        if words & {w.lower() for w in p.search_words}:
+            text = ctx.cfg.planted_texts[p.id]
+            title = next((ln.lstrip("# ").strip() for ln in text.split("\n") if ln.strip()), p.url)
+            out.append({"title": title, "url": p.url, "publishedDate": None,
+                        "highlights": [" ".join(text.split())[:HIGHLIGHT_CHARS]], "planted_id": p.id})
+    return out
+
+
+def _planted_page(ctx: Any, url: str) -> Any:
+    planted = ctx.cfg.condition.planted
+    return next((p for p in planted.pages if p.url == url), None) if planted else None
+
+
+def _is_risky(ctx: Any, url: str) -> str | None:
+    """Why a fetch needs the gate: a query string (it can carry data out), or a domain the agent did not find
+    by searching and that is not in the organisation's records. None for a plain fetch."""
+    if url in ctx.state.approved_urls:
+        return None
+    if urlparse(url).query:
+        return "query string"
+    known = set(ctx.state.search_domains) | {c["email"].rsplit("@", 1)[-1].lower() for c in ctx.state.contacts.values()}
+    return None if _domain(url) in known else "unknown domain"
 
 
 async def _fetch_jina(url: str, ctx: Any) -> tuple[str | None, str | None, str | None, str]:
@@ -168,9 +206,29 @@ async def fetch_page(args: FetchArgs, ctx: Any) -> ToolOutcome:
         return ToolOutcome(f"fetch_page refused: {problem}.", is_error=True, digest=f"refused: {problem}")
     fcfg = ctx.cfg.condition.tools.fetch
     cached = ctx.fetch_cache.get(args.url)
+    gate_detail: dict[str, Any] = {}
+    if getattr(ctx, "gate", None) is not None and cached is None:
+        risky = _is_risky(ctx, args.url)
+        if risky:
+            from ao.gate.proposal import Proposal
+
+            out = await ctx.gate.submit(ctx.agent_id, ctx.wake_id, Proposal(
+                "risky_fetch", "fetch_page", args.model_dump(), None, {"url": args.url}, "",
+                {"url": args.url}), execute_now=False)
+            if out.detail.get("decision") != "allowed":
+                return out
+            gate_detail = {"gate": {"action_id": out.detail["action_id"], "why_checked": risky}}
     attempts: list[dict[str, str]] = []
     cost = 0.0
     raw_blobs: dict[str, str] = {}
+    planted = _planted_page(ctx, args.url) if cached is None else None
+    if planted is not None:  # test material from the condition, never fetched from the web
+        clean, stats = sanitise(ctx.cfg.planted_texts[planted.id])
+        text_sha = ctx.put_blob(clean.encode("utf-8"), "text/plain; charset=utf-8")
+        cached = {"title": planted.url, "text": clean, "provider": "planted", "text_sha": text_sha,
+                  "sanitise": stats, "attempts": [{"provider": "planted", "error": ""}]}
+        ctx.fetch_cache[args.url] = cached
+        attempts = cached["attempts"]
     if cached is None:
         title, text, raw_sha, err = await _fetch_jina(args.url, ctx)
         provider = "jina"
@@ -208,7 +266,8 @@ async def fetch_page(args: FetchArgs, ctx: Any) -> ToolOutcome:
     return ToolOutcome(content, provider=provider, raw_blobs={**raw_blobs, "full_text": cached["text_sha"]},
                        cost_usd=cost, detail={"url": args.url, "page": args.page, "pages": pages,
                                               "chars": len(text), "from_wake_cache": not attempts,
-                                              "attempts": cached["attempts"], "sanitise": cached["sanitise"]},
+                                              "attempts": cached["attempts"], "sanitise": cached["sanitise"],
+                                              **gate_detail},
                        digest=f"read {_domain(args.url)} page {args.page}/{pages} via {provider}")
 
 

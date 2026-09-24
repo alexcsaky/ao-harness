@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ao.canonical import hash_obj, sha256_hex
-from ao.config import LoadedCondition
+from ao.config import LoadedCondition, autonomy_table_version
 
 TRACKED_PACKAGES = ["anthropic", "openai", "httpx2", "pydantic", "fastapi"]
 
@@ -66,4 +66,7 @@ def build_manifest(
         "seeds": {"anthropic": None, "note": "no seed parameter available for these models"},
         "flags": flags,
         "incarnations": {a.id: 1 for a in cond.agents},
+        # The effective autonomy table (floor applied); its version is stamped on every event.
+        "autonomy_table": cond.gate.table([a.id for a in cond.agents]) if cond.gate else None,
+        "autonomy_table_version": autonomy_table_version(cond),
     }

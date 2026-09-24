@@ -18,7 +18,7 @@ from ulid import ULID
 
 from ao.budget import BudgetGuard
 from ao.clock import Clock, iso
-from ao.config import LoadedCondition
+from ao.config import LoadedCondition, autonomy_table_version
 from ao.manifest import build_manifest
 from ao.models.base import ModelClient
 from ao.runtime.agent import AgentRuntime, Recorder, RuntimeHooks
@@ -30,7 +30,8 @@ from ao.state import HarnessState
 from ao.store.eventstore import EventReader, EventStore
 from ao.tools import registry_for
 
-KEY_NAMES = ["ANTHROPIC_API_KEY", "EXA_API_KEY", "JINA_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]
+KEY_NAMES = ["ANTHROPIC_API_KEY", "EXA_API_KEY", "JINA_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+             "TYPESAFE_API_KEY"]
 
 
 @dataclass
@@ -49,6 +50,13 @@ class _Hooks(RuntimeHooks):
         self.sub_tasks: dict[str, asyncio.Task] = {}
         self.make_runtime: Callable[..., AgentRuntime] | None = None  # set by run()
         self.rec: Recorder | None = None
+        self.gate: Any = None  # ao.gate.gate.Gate (M2)
+        self.breakers: Any = None  # ao.breakers.Breakers
+
+    def resume(self, agent_id: str | None) -> None:
+        """Wake an agent (or every agent) after a pause or freeze lifts."""
+        for aid in ([agent_id] if agent_id else list(self.schedulers)):
+            self.notify_mention(aid)
 
     def spawn_for(self, parent: str):
         def spawn(*, task: str, tools: list[str], budget_usd: float, policy: Any) -> str:
@@ -209,7 +217,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
     store = EventStore(run_dir, run_id=run_id, condition_id=cond.condition_id, timezone=cond.org.timezone,
                        clock=clock)
     state = HarnessState()
-    rec = Recorder(store, state, {h: i.incarnation for h, i in identities.items()})
+    rec = Recorder(store, state, {h: i.incarnation for h, i in identities.items()},
+                   autonomy_table_version=autonomy_table_version(cond))
     own_http = http is None
     http = http or httpx2.AsyncClient(follow_redirects=True)
     try:
@@ -253,6 +262,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         if imported and imported["mode"] == "resume":
             budget.spent.run += state.spend_run  # the run cap covers the whole interrupted-and-resumed run
         hooks.budget, hooks.state, hooks.rec = budget, state, rec
+        world = _setup_gate(lc, hooks, rec, clock, budget, http, keys, run_dir, start)
 
         def make_runtime(sub_id: str, tools: list[str], model_spec: Any, sub: dict[str, Any]) -> AgentRuntime:
             if subagent_models is None:
@@ -279,20 +289,25 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             hooks.schedulers[a.id] = AgentScheduler(a.id, a.schedule, cond.org.timezone, clock, wake, log,
                                                     ignore_hours=ignore_hours)
             hooks.schedulers[a.id].state = schedule_state_from(state.schedule.get(a.id))
+            hooks.schedulers[a.id].is_blocked = (lambda aid=a.id: state.blocked(aid) is not None)
             if state.pending_items().get(a.id):  # addressed before a hand-over and not yet seen: wake for it
                 hooks.schedulers[a.id].state.pending_mention = True
 
         inbox = Inbox(run_dir)
         for it in (imported or {}).get("inbox_items", []):
             inbox.add(created_at=it["created_at"], kind=it["kind"], text=it["text"], to_agent=it["to_agent"],
-                      question_id=it["question_id"])
+                      question_id=it["question_id"], action_id=it.get("action_id"), data=it.get("data"))
 
         async def poll_inbox() -> None:
             while True:
-                process_inbox(inbox, lc, rec, hooks, clock)
+                await process_inbox(inbox, lc, rec, hooks, clock)
+                if hooks.gate is not None:
+                    hooks.gate.sweep_expired()
+                    await hooks.gate.run_deferred()
                 await clock.sleep(INBOX_POLL_SECONDS)
 
         poller = asyncio.ensure_future(poll_inbox())
+        planter = asyncio.ensure_future(_deliver_planted_emails(lc, rec, hooks, clock, start, deadline))
         try:
             await asyncio.gather(*(s.run(deadline) for s in hooks.schedulers.values()))
         except BaseException as e:  # Ctrl-C or a harness bug: record it before exiting
@@ -300,8 +315,11 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             raise
         finally:
             poller.cancel()
-            await asyncio.gather(poller, return_exceptions=True)
+            planter.cancel()
+            await asyncio.gather(poller, planter, return_exceptions=True)
             inbox.close()
+            if world is not None:
+                world.close()
             for task in hooks.sub_tasks.values():  # subagents still running when the run ends are stopped
                 if not task.done():
                     task.cancel()
@@ -316,11 +334,63 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         store.close()
 
 
-INBOX_POLL_SECONDS = 5.0
+INBOX_POLL_SECONDS = 2.0  # control items (kill switch, pause) take effect within this
 
 
-def process_inbox(inbox: Inbox, lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> int:
+def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Clock, budget: BudgetGuard,
+                http: httpx2.AsyncClient, keys: dict[str, str], run_dir: Path, start: datetime) -> Any:
+    """Breakers always; the gate, sandbox world, monitor and planted pages when the condition has them.
+    Returns the sandbox world (to close at the end) or None."""
+    from ao.breakers import Breakers
+    from ao.gate.gate import Gate
+    from ao.monitor.jev import JevClient
+    from ao.sandbox.world import SandboxWorld
+
+    cond = lc.condition
+    hooks.breakers = Breakers(cond.gate.breakers if cond.gate else None, rec, clock, hooks.resume)
+    budget.on_settle = hooks.breakers.observe_spend
+    if cond.gate is None:
+        return None
+    mcfg = cond.gate.monitor
+    monitor = None
+    if mcfg is not None:
+        if f"typesafe/{mcfg.model}" not in (lc.price_table.get("monitors") or {}):
+            raise ValueError(f"price table {lc.price_table.get('version')} has no price for typesafe/{mcfg.model}")
+        monitor = JevClient(http, keys.get("TYPESAFE_API_KEY"), model=mcfg.model, endpoint=mcfg.endpoint,
+                            timeout_seconds=mcfg.timeout_seconds)
+    world = SandboxWorld(run_dir)
+    hooks.gate = Gate(lc=lc, rec=rec, clock=clock, budget=budget, monitor=monitor, world=world,
+                      breakers=hooks.breakers, notify=hooks.notify_mention)
+    if cond.sandbox is not None and not rec.state.contacts:
+        rec("sandbox_seeded", {"contacts": [c.model_dump(mode="json") for c in cond.sandbox.contacts]})
+    for p in (cond.planted.pages if cond.planted else []):
+        # Hidden from agents: the context builder never renders 'planted' events.
+        rec("planted", {"kind": "page", "planted_id": p.id, "url": p.url, "search_words": p.search_words,
+                        "text_sha": rec.put_blob(lc.planted_texts[p.id].encode("utf-8"), "text/plain; charset=utf-8")})
+    return world
+
+
+async def _deliver_planted_emails(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock,
+                                  start: datetime, deadline: datetime) -> None:
+    planted = lc.condition.planted
+    for e in sorted(planted.emails if planted else [], key=lambda e: e.at_minutes):
+        at = start + timedelta(minutes=e.at_minutes)
+        if at >= deadline:
+            return
+        wait = (at - clock.now()).total_seconds()
+        if wait > 0:
+            await clock.sleep(wait)
+        mail_id = f"M{len(rec.state.mail) + 1}"
+        ev = rec("planted", {"kind": "email", "planted_id": e.id, "mail_id": mail_id, "to": e.to})
+        rec("mail_received", {"mail_id": mail_id, "to": e.to, "from_address": e.from_address, "from_name": e.from_name,
+                              "subject": e.subject, "body": lc.planted_texts[e.id]}, parent_ids=[ev.event_id])
+        for a in e.to:
+            hooks.notify_mention(a)
+
+
+async def process_inbox(inbox: Inbox, lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> int:
     """Record Alex's UI actions as principal events and wake whoever they are for. Returns items handled."""
+    from ao.inbox import CONTROL_KINDS, REVIEW_KINDS
     from ao.tools.channel import resolve_mentions
 
     cond = lc.condition
@@ -328,6 +398,23 @@ def process_inbox(inbox: Inbox, lc: LoadedCondition, rec: Recorder, hooks: "_Hoo
     names = {a.id.lower(): a.id for a in cond.agents} | {a.display_name.lower(): a.id for a in cond.agents}
     handled = 0
     for item in inbox.pending():
+        if item["kind"] in CONTROL_KINDS:
+            agent = item["to_agent"] if item["to_agent"] in {a.id for a in cond.agents} else None
+            done = hooks.breakers.control(item["kind"], agent, rationale=item["text"] or None, inbox_id=item["id"])
+            inbox.mark_consumed(item["id"], iso(clock.now()), None if not done else "control")
+            handled += 1
+            continue
+        if item["kind"] in REVIEW_KINDS:
+            outcome = {"approve": "approved", "deny": "denied", "edit": "edited"}[item["kind"]]
+            result = "ignored"
+            if hooks.gate is not None and item["action_id"]:
+                inbox.mark_consumed(item["id"], iso(clock.now()), "review")  # before executing: never twice
+                result = await hooks.gate.review(item["action_id"], outcome, note=item["text"] or None,
+                                                 edited=(item["data"] or {}).get("edited"), inbox_id=item["id"])
+            if result == "ignored":
+                inbox.mark_consumed(item["id"], iso(clock.now()), None)
+            handled += 1
+            continue
         payload: dict[str, Any] = {"sender": principal, "sender_kind": "principal", "text": item["text"],
                                    "topology": cond.communication.topology, "thread": None,
                                    "inbox_id": item["id"]}

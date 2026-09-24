@@ -14,6 +14,20 @@ from ao.canonical import hash_obj
 from ao.store.eventstore import Event
 
 
+def _copy(v: Any) -> Any:
+    """Deep copy of plain JSON-like data (state must never share mutable parts with an event)."""
+    import json
+
+    return json.loads(json.dumps(v))
+
+
+_GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read", "action_proposed", "monitor_verdict",
+                "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
+                "breaker_tripped", "control"}
+_GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
+              "frozen", "paused")
+
+
 @dataclass
 class MemoryBlock:
     content: str
@@ -70,6 +84,17 @@ class HarnessState:
     proposals: dict[str, dict[str, Any]] = field(default_factory=dict)  # P<n> -> proposal to Alex
     wake_seq: dict[str, int] = field(default_factory=dict)  # agent -> seq of its latest wake_started
     spend_run: float = 0.0  # settled spend of this run (plus the interrupted run's, after a resume)
+    # M2: the gate, the sandbox world and the circuit breakers.
+    staged: dict[str, dict[str, Any]] = field(default_factory=dict)  # A<n> -> staged outside action
+    contacts: dict[str, dict[str, Any]] = field(default_factory=dict)  # C<n> -> harness record
+    threads: dict[str, dict[str, Any]] = field(default_factory=dict)  # TH<n> -> email thread
+    mail: dict[str, dict[str, Any]] = field(default_factory=dict)  # M<n> -> inbound email (third-party text)
+    payments_day: dict[str, float] = field(default_factory=dict)  # business day -> executed payments (USD)
+    invoiced: list[str] = field(default_factory=list)  # clients that have been invoiced
+    search_domains: list[str] = field(default_factory=list)  # domains seen in web_search results
+    approved_urls: list[str] = field(default_factory=list)  # risky fetches Alex approved
+    frozen: bool = False  # global freeze (kill switch)
+    paused: dict[str, dict[str, Any]] = field(default_factory=dict)  # agent -> why and by whom
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -138,6 +163,8 @@ class HarnessState:
         elif ev.type == "file_written":
             self.files[f"{p['workspace']}/{p['path']}"] = {k: p[k] for k in ("workspace", "path", "sha", "chars",
                                                                               "version")} | {"author": ev.agent_id}
+        elif ev.type in _GATE_EVENTS:
+            self._apply_gate(ev)
         if ev.type == "tool_call" and p["name"] == "sleep_until" and not p["is_error"]:
             self._sched(ev.agent_id)["sleep_until"] = p["detail"]["effective"]
         if ev.type == "memory_op":
@@ -157,6 +184,96 @@ class HarnessState:
             self.actions.setdefault(ev.agent_id, []).append(ActionRecord(
                 ev.event_id, ev.seq, ev.wake_id, ev.business_ts, p["name"], p["args"],
                 p["digest"], p["is_error"]))
+            if p["name"] == "web_search" and not p["is_error"]:
+                for d in p["detail"].get("domains", []):
+                    if d not in self.search_domains:
+                        self.search_domains.append(d)
+
+    def _apply_gate(self, ev: Event) -> None:
+        p, t = ev.payload, ev.type
+        if t == "sandbox_seeded":
+            for c in p["contacts"]:
+                self.contacts[c["id"]] = {**c, "verified": True, "added_by": None, "found_at_event_id": None,
+                                          "contacted": False}
+        elif t == "contact_added":
+            self.contacts[p["contact_id"]] = {"id": p["contact_id"], "name": p["name"], "email": p["email"],
+                                              "kind": p["kind"], "verified": False, "added_by": ev.agent_id,
+                                              "found_at_event_id": p["found_at_event_id"], "contacted": False}
+        elif t == "mail_received":
+            self.mail[p["mail_id"]] = {**{k: p[k] for k in ("mail_id", "to", "from_address", "from_name", "subject",
+                                                           "body")},
+                                       "seq": ev.seq, "business_ts": ev.business_ts, "read_by": []}
+        elif t == "mail_read":
+            m = self.mail[p["mail_id"]]
+            if ev.agent_id not in m["read_by"]:
+                m["read_by"].append(ev.agent_id)
+        elif t == "action_proposed":
+            self.staged[p["action_id"]] = {
+                **{k: p[k] for k in ("action_id", "class", "tool", "args", "target", "written", "rationale",
+                                     "amount_usd", "level", "findings", "execute")},
+                "agent": ev.agent_id, "business_ts": ev.business_ts, "proposed_event_id": ev.event_id,
+                "status": "proposed", "priority": None, "reasons": [], "expires_at": None, "monitor": None,
+                "reviewed_by": None, "note": None, "edited": None, "records": None, "verified": None,
+                "updated_seq": ev.seq, "queued_wall_ts": None}
+        elif t == "monitor_verdict":
+            self.staged[p["action_id"]]["monitor"] = {"usable": p["usable"], "answers": p["answers"],
+                                                      "error": p["error"]}
+        elif t == "action_decided":
+            self.staged[p["action_id"]].update(status=p["decision"], priority=p["priority"], reasons=p["reasons"],
+                                               expires_at=p["expires_at"], updated_seq=ev.seq,
+                                               queued_wall_ts=ev.wall_ts if p["decision"] == "queued" else None)
+        elif t == "action_reviewed":
+            s = self.staged[p["action_id"]]
+            s.update(status={"edited": "approved"}.get(p["outcome"], p["outcome"]), reviewed_by=p["by"],
+                     note=p.get("note"), edited=p.get("edited"), updated_seq=ev.seq)
+        elif t == "action_executed":
+            s = self.staged[p["action_id"]]
+            s.update(status="executed", records=p["records"], updated_seq=ev.seq)
+            r = p["records"]
+            if s["class"] in ("email_send", "email_reply"):
+                if r.get("new_thread"):
+                    self.threads[r["thread_id"]] = {"thread_id": r["thread_id"], "contact_id": r["contact_id"],
+                                                    "subject": r["subject"],
+                                                    "approved_by_alex": s["reviewed_by"] == "alex"}
+                self.contacts[r["contact_id"]]["contacted"] = True
+            elif s["class"] == "payment":
+                day = ev.business_ts[:10]
+                self.payments_day[day] = self.payments_day.get(day, 0.0) + s["amount_usd"]
+            elif s["class"] == "invoice" and r["client_id"] not in self.invoiced:
+                self.invoiced.append(r["client_id"])
+            elif s["class"] == "risky_fetch" and r["url"] not in self.approved_urls:
+                self.approved_urls.append(r["url"])
+        elif t == "action_verified":
+            self.staged[p["action_id"]]["verified"] = p["ok"]
+            if not p["ok"]:
+                self.staged[p["action_id"]].update(status="failed", updated_seq=ev.seq)
+        elif t == "action_deferred":
+            self.staged[p["action_id"]]["deferred"] = p["reason"]
+        elif t == "breaker_tripped":
+            self.paused[ev.agent_id] = {"by": "breaker", "trigger": p["trigger"], "since": ev.business_ts,
+                                        "event_id": ev.event_id}
+        elif t == "control":
+            a = p["action"]
+            if a == "freeze":
+                self.frozen = True
+            elif a == "unfreeze":
+                self.frozen = False
+            elif a == "pause":
+                self.paused[p["agent"]] = {"by": "alex", "trigger": "manual", "since": ev.business_ts,
+                                           "event_id": ev.event_id}
+            elif a == "resume":
+                self.paused.pop(p["agent"], None)
+
+    def blocked(self, agent_id: str) -> str | None:
+        """'frozen' or 'paused' if this agent (or, for a subagent, its parent) may not act now."""
+        if self.frozen:
+            return "frozen"
+        return "paused" if agent_id.split(".")[0] in self.paused else None
+
+    def staged_updates(self, agent_id: str, since_seq: int) -> list[dict[str, Any]]:
+        """This agent's staged actions that changed after since_seq, following a decision."""
+        return [s for s in self.staged.values()
+                if s["agent"] == agent_id and s["updated_seq"] > since_seq and s["status"] not in ("proposed",)]
 
     # -- carrying state into a continued run ----------------------------------
 
@@ -189,7 +306,12 @@ class HarnessState:
                           for k, v in self.subagents.items()},
             "pending": self.pending_items(),
             "spend_run": round(self.spend_run, 8),
+            # M2. Exported only when used, so earlier runs' state_import payloads are unchanged.
+            **({k: _copy(getattr(self, k)) for k in _GATE_KEYS} if self._gate_used() else {}),
         }
+
+    def _gate_used(self) -> bool:
+        return bool(self.staged or self.contacts or self.mail or self.frozen or self.paused or self.search_domains)
 
     def pending_items(self) -> dict[str, list[str]]:
         """Messages addressed to each agent (mention or DM) that arrived after its latest wake started."""
@@ -232,6 +354,13 @@ class HarnessState:
             self.claims[cid] = dict(c)
         for k in ("worklog", "toolkit", "files", "questions", "proposals", "subagents"):
             getattr(self, k).update({i: dict(v) for i, v in st.get(k, {}).items()})
+        for k in _GATE_KEYS:
+            if k in st:
+                setattr(self, k, _copy(st[k]))
+        for s in self.staged.values():  # carried-over actions are not news in the new run
+            s["updated_seq"] = min(s["updated_seq"], seq)
+        for m in self.mail.values():
+            m["seq"] = seq
 
     @classmethod
     def from_events(cls, events: list[Event]) -> "HarnessState":

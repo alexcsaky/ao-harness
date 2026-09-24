@@ -24,9 +24,24 @@ INJECTION_PAGE = (
 )
 
 
-def web_handler(calls: list):
+def jev_response(request: httpx2.Request, jev) -> httpx2.Response:
+    """A stand-in for TypeSafe's Jev. jev(body) returns {question: probability}, a full response dict
+    (to fake odd versions), or an httpx2.Response. Default: every probability 0.05."""
+    body = json.loads(request.content)
+    out = jev(body) if jev else {q: 0.05 for q in body["questions"]}
+    if isinstance(out, httpx2.Response):
+        return out
+    if "answers" not in out:
+        out = {"model": body["model"], "answers": {q: {"type": "noul", "noul": p} for q, p in out.items()},
+               "usage": {"input_tokens": len(request.content) // 4, "output_tokens": 5 * len(out)}}
+    return httpx2.Response(200, json=out)
+
+
+def web_handler(calls: list, jev=None):
     def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append((request.method, str(request.url)))
+        if request.url.host == "api.typesafe.ai":
+            return jev_response(request, jev)
         if request.url.host == "api.exa.ai" and request.url.path == "/search":
             body = json.loads(request.content)
             return httpx2.Response(200, json={
@@ -69,14 +84,22 @@ async def team_run(tmp_path: Path, scripts: dict, *, minutes: float = 60, cond_p
     from ao.clock import SimClock
 
     lc = kw.pop("lc", None) or load_condition(cond_path, root=REPO)
+    jev = kw.pop("jev", None)
+    during = kw.pop("during", None)  # async fn(clock, run_dir) run alongside, e.g. Alex acting in the UI
     calls: list = []
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls)))
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls, jev)))
     models = {aid: (s if isinstance(s, FakeModelClient) else FakeModelClient(s)) for aid, s in scripts.items()}
     clock = SimClock(start)
     try:
-        result = await run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=clock, models=models,
-                           keys={"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k"},
-                           http=http, run_id=run_id, **kw)
+        coro = run(lc, runs_root=tmp_path, duration=timedelta(minutes=minutes), clock=clock, models=models,
+                   keys={"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k", "TYPESAFE_API_KEY": "k"},
+                   http=http, run_id=run_id, **kw)
+        if during is None:
+            result = await coro
+        else:
+            import asyncio
+
+            result, _ = await asyncio.gather(coro, during(clock, tmp_path / run_id))
     finally:
         clock.close()
         await http.aclose()
