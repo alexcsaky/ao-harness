@@ -13,6 +13,8 @@ context guard, budget cap, model error.
 
 from __future__ import annotations
 
+import asyncio
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
@@ -212,7 +214,15 @@ class AgentRuntime:
                           _snapshot=lambda: self.hooks.snapshot(self.budget_agent_id),
                           _on_budget=self._budget_hit, mention_names=self._mention_names(),
                           budget_agent_id=self.budget_agent_id, _spawn=self.hooks.spawn_for(self.agent_id))
-        end_reason, steps, cost = await self._loop(ctx, info, frozen, started)
+        try:
+            end_reason, steps, cost = await self._loop(ctx, info, frozen, started)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # a harness bug in one wake must not stop the whole team
+            self.rec("incident", {"kind": "wake_crashed", "error": f"{type(e).__name__}: {e}",
+                                  "note": "this wake ended; the agent's schedule continues"},
+                     agent_id=self.agent_id, wake_id=wake_id)
+            end_reason, steps, cost = "harness_error", [], 0.0
         self.last_end_reason = end_reason
         self.rec("wake_ended", {"reason": end_reason, "steps": len(steps), "model_cost_usd": round(cost, 8),
                                 "budget": self.budget.snapshot(self.agent_id)},
@@ -255,6 +265,9 @@ class AgentRuntime:
             req_sha = self.rec.put_blob(req_bytes, "application/json")
             try:
                 result = await self.model.call(request)
+            except asyncio.CancelledError:  # e.g. a subagent stopped at run end mid-call: it may be billed
+                self.budget.hold(res, "model call cancelled in flight")
+                raise
             except ModelCallError as e:
                 # An HTTP error status means the provider rejected the call (not billed). A connection
                 # error or timeout may have been processed and billed, so its reservation stays held.
@@ -276,20 +289,32 @@ class AgentRuntime:
             wire_shas = [self.rec.put_blob(a.request_bytes, "application/json") for a in result.attempts]
             wire_canonical_sha = sha256_hex(canonical_json(_loads(result.final_request_bytes)))
             resp_sha = self.rec.put_blob(result.response_bytes, "application/json")
-            parsed = self.adapter.parse(result.response)
-            self.last_text = parsed.text or self.last_text
+            # Parse after the billed call is safely stored: a malformed response must not lose the record.
+            try:
+                parsed, parse_error = self.adapter.parse(result.response), None
+            except Exception as e:
+                parsed, parse_error = None, f"{type(e).__name__}: {e}"
+            if parsed is not None:
+                self.last_text = parsed.text or self.last_text
             call_ev = self._log("model_call", {
                 "step": len(steps) + 1, "provider": self.model_spec.provider, "model": self.model_spec.model_id,
                 "response_model": result.model, "request_id": result.request_id,
                 "request_sha": req_sha, "request_chars": len(req_bytes),
                 "wire_shas": wire_shas, "wire_canonical_sha": wire_canonical_sha,
                 "attempt_statuses": [a.status for a in result.attempts],
-                "response_sha": resp_sha, "stop_reason": result.stop_reason, "stop": parsed.stop,
-                "stop_details": parsed.stop_details,
+                "response_sha": resp_sha, "stop_reason": result.stop_reason,
+                "stop": parsed.stop if parsed else "unparseable",
+                "stop_details": parsed.stop_details if parsed else {"parse_error": parse_error},
                 "usage": result.usage, "cost": cost, "price_table_version": self.lc.price_table.get("version"),
-                "latency_ms": result.latency_ms, "thinking": parsed.thinking, "text": parsed.text,
-                "tool_uses": [{"id": c.id, "name": c.name} for c in parsed.tool_calls],
+                "latency_ms": result.latency_ms, "thinking": parsed.thinking if parsed else [],
+                "text": parsed.text if parsed else "",
+                "tool_uses": [{"id": c.id, "name": c.name} for c in parsed.tool_calls] if parsed else [],
             }, info.wake_id, parent_ids=[parent])
+            if parsed is None:
+                self.budget.settle(res, cost["usd"], detail={"tokens": cost["tokens"]}, ref_event_id=call_ev.event_id)
+                self._log("incident", {"kind": "unparseable_response", "error": parse_error,
+                                       "model_call_event_id": call_ev.event_id}, info.wake_id)
+                return "unparseable_response", steps, total
             parent = call_ev.event_id
             for nb in cost.get("nonstandard_billing", []):
                 self._log("incident", {"kind": "nonstandard_pricing", "seq": call_ev.seq, **nb,

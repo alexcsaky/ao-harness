@@ -16,6 +16,10 @@ from tests.fakes import WED_10_PT, scripted_run
 OPUS = AgentSpecLite("livia", "anthropic", "claude-opus-5-5")
 
 
+class ProcessKilled(BaseException):
+    pass
+
+
 def test_incarnation_rules():
     assert decide_incarnation(None, OPUS, "fresh", False) == (1, "created")
     prev = (3, "anthropic", "claude-opus-5-5")
@@ -106,10 +110,10 @@ async def test_resume_after_crash(tmp_path):
     class Crashing(FakeModelClient):
         async def call(self, request):
             if len(self.requests) == 2:
-                raise RuntimeError("process killed")  # stands in for a crash mid-wake
+                raise ProcessKilled()  # a crash the harness cannot contain (like Ctrl-C or a kill)
             return await super().call(request)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ProcessKilled):
         await scripted_run(tmp_path, None, minutes=30, run_id="crashed", model=Crashing(remember_script))
     crashed = tmp_path / "crashed"
     r = EventReader(crashed)

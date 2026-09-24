@@ -160,6 +160,10 @@ def _check_wake(reader: EventReader, lc: Any, events: list[Event], started: Even
         if len(steps) == 0:
             out += ["", "### Wake message (what the agent was shown)", "", "```text",
                     neutral_request(lc, agent, schemas, frozen, info, steps).wake_text, "```"]
+        if mp.get("stop") == "unparseable":  # request already checked above; the wake ended here
+            out += ["", f"### Model call {mp['step']} (seq {mc.seq}): response could not be parsed "
+                        f"({mp['stop_details'].get('parse_error')})"]
+            break
         parsed = adapter.parse(reader.get_blob_json(mp["response_sha"]))
         out += ["", f"### Model call {mp['step']} (seq {mc.seq}, {mp['usage'].get('output_tokens')} output tokens, "
                     f"${mp['cost']['usd']:.4f}, stop: {mp['stop_reason']})"]
