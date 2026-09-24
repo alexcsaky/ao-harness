@@ -12,6 +12,9 @@ The OpenAI key: held only by this process (AO_OPENAI_KEY). It is injected only w
   - the caller is listed in /ao-secrets/callers.json (written by the harness when it starts a Codex container
     and removed when that container is removed: a per-container secret, revoked after the run), and
   - the password matches that caller's secret, and
+  - the request comes from that container's own IP address on the internal network (seen live: Codex shows its
+    environment, proxy URL and secret included, to the commands it runs; with this check a copied secret is
+    useless from any other container), and
   - the request goes to an OpenAI model endpoint.
 Every metered call's usage is priced with the caller's rates; once the caller has spent its max_usd, further
 calls are refused (HTTP 402) before they leave, so a runaway or hijacked Codex cannot spend past its budget.
@@ -56,8 +59,14 @@ def load_callers(path: str = SECRETS) -> dict[str, dict]:
         return {}
 
 
+def client_ip(peername) -> str:  # noqa: ANN001
+    """The caller's IP address as a plain IPv4 string ("::ffff:172.18.0.3" -> "172.18.0.3")."""
+    ip = str(peername[0]) if peername else ""
+    return ip[7:] if ip.startswith("::ffff:") else ip
+
+
 def decide(caller: str, password: str, host: str, path: str, callers: dict[str, dict],
-           spent: dict[str, float]) -> tuple[str, dict[str, str]]:
+           spent: dict[str, float], ip: str = "") -> tuple[str, dict[str, str]]:
     """('pass' | 'inject' | 'refuse' | 'deny', headers to set). Pure, so it is tested without mitmproxy.
     'deny': a Codex container asking for anything but the OpenAI API (seen live: analytics and update checks to
     chatgpt.com and GitHub). A Codex container needs nothing else."""
@@ -66,6 +75,8 @@ def decide(caller: str, password: str, host: str, path: str, callers: dict[str, 
         return "deny", {}
     wants_key = host in KEY_HOSTS and path.split("?", 1)[0].startswith(KEY_PATHS)
     if not (entry and wants_key and hmac.compare_digest(password, entry.get("secret", ""))):
+        return "pass", {}
+    if not entry.get("ip") or ip != entry["ip"]:  # the secret only works from its own container
         return "pass", {}
     if spent.get(caller, 0.0) >= float(entry.get("max_usd", 0)):
         return "refuse", {}
@@ -103,7 +114,8 @@ class EgressLog:
     def requestheaders(self, flow) -> None:  # noqa: ANN001 (mitmproxy flow)
         caller, password = caller_of(flow.metadata, flow.request.headers.get("Proxy-Authorization"))
         flow.metadata["ao_caller"] = caller
-        verdict, headers = decide(caller, password, flow.request.pretty_host, flow.request.path, load_callers(), SPENT)
+        verdict, headers = decide(caller, password, flow.request.pretty_host, flow.request.path, load_callers(), SPENT,
+                                  client_ip(flow.client_conn.peername))
         if verdict in ("refuse", "deny"):
             from mitmproxy import http
 
@@ -137,9 +149,13 @@ class EgressLog:
         content = msg.content if isinstance(msg.content, bytes) else str(msg.content).encode()
         if b'"usage"' not in content:
             return
-        cost = price(usage_of(content), entry.get("rates", {}))
+        usage = usage_of(content)
+        cost = price(usage, entry.get("rates", {}))
         SPENT[caller] = SPENT.get(caller, 0.0) + cost
         flow.metadata["ao_ws_usd"] = flow.metadata.get("ao_ws_usd", 0.0) + cost
+        kind = re.search(rb'"type"\s*:\s*"([^"]{1,80})"', content)
+        flow.metadata.setdefault("ao_ws_msgs", []).append(  # per message, so a surprising total can be explained
+            {"type": kind.group(1).decode() if kind else None, "usage": usage, "usd": round(cost, 6)})
         if SPENT[caller] >= float(entry.get("max_usd", 0)):
             flow.metadata["ao_refused"] = "budget (connection closed)"
             flow.kill()
@@ -151,7 +167,8 @@ class EgressLog:
                     "scheme": flow.request.scheme, "host": flow.request.pretty_host,
                     "path": flow.request.path.split("?", 1)[0], "status": 101, "key_injected": True,
                     "refused": flow.metadata.get("ao_refused"),
-                    "metered_usd": round(flow.metadata.get("ao_ws_usd", 0.0), 6)})
+                    "metered_usd": round(flow.metadata.get("ao_ws_usd", 0.0), 6),
+                    "messages": flow.metadata.get("ao_ws_msgs", [])})
 
     def error(self, flow) -> None:  # noqa: ANN001
         self._log(flow, None, str(flow.error) if flow.error else "error")

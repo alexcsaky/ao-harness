@@ -46,6 +46,9 @@ class FakeBackend:
             return ExecResult(None, e.stdout or "", e.stderr or "", timed_out=True)
         return ExecResult(p.returncode, p.stdout, p.stderr)
 
+    def container_ip(self, run_id, container):
+        return f"172.30.0.{list(self.started).index(container) + 2}"
+
     def image_digest(self, image):
         return f"{image}@sha256:fake"
 

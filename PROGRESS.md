@@ -134,9 +134,18 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
   - Live Codex run 1 (24 Sep): proxy CA trusted, key injection worked. Codex reported ~$0.18 (51,464 input tokens,
     38,355 cached; 258 output), over the $0.10 cap Alex approved: Codex uses a WebSocket and the proxy only metered
     HTTP. Fixed (90a3cd1): WebSocket metering with cutoff, Codex callers limited to the OpenAI API, inner sandbox
-    off (the container is the sandbox), CODEX_HOME out of /tmp. Not yet re-run.
+    off (the container is the sandbox), CODEX_HOME out of /tmp.
+  - Live Codex run 2 (24 Sep): Codex wrote and ran hello.py (inner sandbox off works); its telemetry and plugin
+    calls to chatgpt.com, ab.chatgpt.com and api.github.com were refused (403); the WebSocket was metered
+    ($0.27) and closed at the cap, but only after the response that crossed it, so it overshot the $0.10 cap
+    (metering happens after each model response; one response can overshoot). The proxy's total is above
+    Codex's own usage (~$0.16 at list prices): the WebSocket log now lists each metered message so the next run
+    can explain the gap. shell_environment_policy did NOT hide the proxy variables: Codex wrote its proxy URL,
+    secret included, into a workspace file. Fixed: the proxy honours a Codex secret only from that container's
+    own IP address. Checked live at no cost (GET /v1/models): own container 200; the same secret from
+    another container 401.
   - operon_m3.yaml has Alex's inbox (operon-support@agentmail.to) and the friendly contact; kept out of git.
-  - Still to do: a second live Codex check (confirms the fixes), Gmail setup, then the acceptance run.
+  - Still to do: Gmail setup, then the acceptance run.
 
 ## M3 notes
 - Everything is tested offline against fakes built from the providers' docs (tests/fake_agentmail.py, fake_gmail.py) and a fake container backend. Nothing in M3 has touched a real provider or Docker yet.
@@ -153,8 +162,8 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - Proxy: callers are read from mitmproxy's proxyauth metadata; each Codex container gets its own secret
   (runs/<id>/proxy-secrets/callers.json, mounted into the proxy only, revoked when the container is removed);
   the key is injected only on OpenAI model endpoints; the proxy meters each Codex caller's tokens and refuses
-  its calls (402) once it reaches max_usd. Codex's commands don't see the proxy variables
-  (shell_environment_policy; syntax to confirm live).
+  its calls (402) once it reaches max_usd. (Hiding the proxy variables from Codex's commands did not work
+  live; the secret is bound to the container's IP instead, see step 14.)
 - Codex spend settles at max(Codex-reported, proxy-metered), or the whole reservation if neither arrived;
   the container is removed (and its secret revoked) even if the run fails.
 - Docker calls run in a worker thread; the Docker client timeout is 3600 s.

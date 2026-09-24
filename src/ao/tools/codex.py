@@ -34,7 +34,9 @@ class CodexArgs(BaseModel):
 
 
 def codex_command(task: str, model: str) -> list[str]:
-    # The commands Codex runs must not see the proxy settings (which carry this container's secret).
+    # Asks Codex to hide the proxy settings (which carry this container's secret) from the commands it runs.
+    # Seen live (codex-cli 0.156.1): it does not; they still appear. Not relied on: the proxy only honours the
+    # secret from this container's own address, so a copied secret is useless elsewhere.
     policy = 'shell_environment_policy.exclude=["*PROXY*","*proxy*","CODEX_API_KEY","OPENAI_API_KEY"]'
     # CODEX_HOME must exist (Codex refuses to start otherwise); it is created empty for every run.
     # Sandbox: the job container is the sandbox (no route out, no keys, limits). Codex's own inner sandbox

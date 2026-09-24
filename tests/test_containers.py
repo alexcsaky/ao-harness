@@ -19,7 +19,9 @@ def addon(monkeypatch):
     return importlib.reload(mod)
 
 
-CALLERS = {"codex-J1-codex-1": {"secret": "s3cret", "max_usd": 1.0, "rates": {"input": 10, "cache_read": 1, "output": 50}}}
+CALLERS = {"codex-J1-codex-1": {"secret": "s3cret", "ip": "172.30.0.3", "max_usd": 1.0,
+                                 "rates": {"input": 10, "cache_read": 1, "output": 50}}}
+IP = "172.30.0.3"
 
 
 def test_caller_comes_from_mitmproxy_metadata(addon):
@@ -30,7 +32,7 @@ def test_caller_comes_from_mitmproxy_metadata(addon):
 
 
 def test_key_only_for_listed_codex_callers_on_model_endpoints_within_budget(addon):
-    d = lambda caller, pw, host, path, spent=None: addon.decide(caller, pw, host, path, CALLERS, spent or {})[0]  # noqa: E731
+    d = lambda caller, pw, host, path, spent=None, ip=IP: addon.decide(caller, pw, host, path, CALLERS, spent or {}, ip)[0]  # noqa: E731
     assert d("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/responses") == "inject"
     assert d("codex-J1-codex-1", "guess", "api.openai.com", "/v1/responses") == "pass"  # wrong secret
     assert d("J1", "s3cret", "api.openai.com", "/v1/responses") == "pass"  # not a Codex caller
@@ -39,7 +41,17 @@ def test_key_only_for_listed_codex_callers_on_model_endpoints_within_budget(addo
     assert d("codex-J1-codex-1", "s3cret", "chatgpt.com", "/backend-api/x") == "deny"
     assert d("J1", "x", "chatgpt.com", "/") == "pass"  # ordinary job containers keep the open (logged) network
     assert d("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/responses", {"codex-J1-codex-1": 1.0}) == "refuse"
-    assert addon.decide("codex-gone", "s3cret", "api.openai.com", "/v1/responses", CALLERS, {})[0] == "pass"  # revoked
+    assert addon.decide("codex-gone", "s3cret", "api.openai.com", "/v1/responses", CALLERS, {}, IP)[0] == "pass"  # revoked
+
+
+def test_a_copied_secret_is_useless_from_another_container(addon):
+    """Seen live: Codex printed its proxy URL, secret included, into a workspace file."""
+    d = lambda ip: addon.decide("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/responses", CALLERS, {}, ip)[0]  # noqa: E731
+    assert d(IP) == "inject"
+    assert d("172.30.0.2") == "pass" and d("") == "pass"  # another container, or no address: no key
+    no_ip = {"codex-J1-codex-1": {k: v for k, v in CALLERS["codex-J1-codex-1"].items() if k != "ip"}}
+    assert addon.decide("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/responses", no_ip, {}, IP)[0] == "pass"
+    assert addon.client_ip(("::ffff:172.30.0.3", 51234)) == IP and addon.client_ip(None) == ""
 
 
 def test_usage_is_metered_from_json_and_streams(addon):
@@ -81,7 +93,7 @@ async def test_manager_per_container_secrets_are_revoked_and_never_logged(tmp_pa
                             codex={"max_usd": 1.0, "rates": {"input": 10}})
     secret = fb.started[cid]["env"]["HTTPS_PROXY"].split(":")[2].split("@")[0]
     listed = json.loads((tmp_path / "proxy-secrets" / "callers.json").read_text())
-    assert listed == {"codex-J1-codex-1": {"secret": secret, "max_usd": 1.0, "rates": {"input": 10}}}
+    assert listed == {"codex-J1-codex-1": {"secret": secret, "ip": "172.30.0.3", "max_usd": 1.0, "rates": {"input": 10}}}
     assert "sk-real" not in json.dumps({k: v["env"] for k, v in fb.started.items()})  # the key never enters a container
     await m.remove("J1-codex-1")
     assert json.loads((tmp_path / "proxy-secrets" / "callers.json").read_text()) == {}  # revoked
@@ -136,3 +148,4 @@ def test_websocket_messages_are_metered_and_close_the_connection_at_budget(addon
     f.websocket.messages.append(Msg(usage))
     log.websocket_message(f)  # 6000 x $10 + 100 x $50 per million = $0.065 > $0.05
     assert f.killed and f.metadata["ao_refused"].startswith("budget")
+    assert [m["type"] for m in f.metadata["ao_ws_msgs"]] == ["response.completed"]  # per-message detail for the log

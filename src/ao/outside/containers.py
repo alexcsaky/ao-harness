@@ -53,6 +53,9 @@ class ContainerBackend(Protocol):
 
     def exec(self, container: str, command: list[str], *, timeout: float, workdir: str = "/work") -> ExecResult: ...
 
+    def container_ip(self, run_id: str, container: str) -> str | None:
+        """The container's address on the run's internal network (what the proxy sees as the caller's IP)."""
+
     def image_digest(self, image: str) -> str | None: ...
 
     def remove(self, container: str) -> None: ...
@@ -151,6 +154,11 @@ class DockerBackend:
             labels={"ao.run": run_id, "ao.name": name}, security_opt=["no-new-privileges"], cap_drop=["ALL"])
         return ct.id
 
+    def container_ip(self, run_id: str, container: str) -> str | None:
+        internal, _ = self._names(run_id)
+        ct = self.client.containers.get(container)
+        return (ct.attrs.get("NetworkSettings", {}).get("Networks", {}).get(internal) or {}).get("IPAddress") or None
+
     def exec(self, container: str, command: list[str], *, timeout: float, workdir: str = "/work") -> ExecResult:
         ct = self.client.containers.get(container)
         wrapped = ["timeout", "--signal=KILL", str(int(timeout))] + command  # coreutils timeout inside the container
@@ -220,11 +228,14 @@ class ContainerManager:
             env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = "sk-dummy-replaced-by-the-proxy"
             env["CODEX_HOME"] = "/opt/codex-home"  # empty: no user config, rules or history (not under /tmp:
             # Codex refuses to install its helper tools there)
-            self._secrets[caller] = {"secret": password, **codex}
-            self._write_secrets()
         cid = await asyncio.to_thread(self.backend.start_container, self.run_id, name, image=image,
                                       workspace=workspace, env=env, user=user)
         self.containers[name] = cid
+        if codex:  # the secret works only from this container's address (Codex shows its env to its commands)
+            ip = await asyncio.to_thread(self.backend.container_ip, self.run_id, cid)
+            if ip:  # no address: no key (fail closed; Codex then gets 401s)
+                self._secrets[caller] = {"secret": password, "ip": ip, **codex}
+                self._write_secrets()
         self.callers[caller] = agent
         digest = await asyncio.to_thread(self.backend.image_digest, image)
         self.rec("container_started", {"name": name, "image": image, "digest": digest, "caller": caller,
