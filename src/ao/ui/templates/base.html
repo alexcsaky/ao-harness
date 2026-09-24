@@ -64,6 +64,8 @@ p { max-width: var(--measure); }
 .sent-banner { background: var(--done); color: #fff; border-radius: var(--radius); padding: 12px 18px; margin: 8px 0;
                font-weight: 700; }
 .ask.on-way { opacity: .55; }
+.new-activity { position: fixed; right: 16px; bottom: 16px; z-index: 10; background: var(--you); border-color: var(--you);
+                color: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
 .ask.on-way .on-way-note { color: var(--done); font-weight: 700; }
 .needs > h2 { margin: 0 0 4px; font-size: 22px; }
 .needs .count { color: var(--need); }
@@ -121,8 +123,33 @@ pre { padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-
   .top nav { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; } .top nav a { white-space: nowrap; } }
 </style>
 </head>
-<body>
+<body data-poll="{% block poll %}{% endblock %}">
 <div class="top"><div class="top-in"><a class="brand" href="/">AO harness</a>{% block nav %}{% endblock %}</div></div>
 <main>{% block body %}{% endblock %}</main>
+<button type="button" class="new-activity" hidden>New activity: refresh</button>
+<script>
+/* Live pages: reload when the run records something new, unless Alex is typing or editing (then offer a button). */
+(function () {
+  var url = document.body.dataset.poll, known = null, pill = document.querySelector(".new-activity");
+  if (!url) return;
+  pill.addEventListener("click", function () { location.reload(); });
+  function busy() {
+    var a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    var fields = document.querySelectorAll("input:not([type=hidden]), textarea");
+    for (var i = 0; i < fields.length; i++) if (fields[i].value !== fields[i].defaultValue) return true;
+    return !!document.querySelector("details[open] form");
+  }
+  function tick() {
+    fetch(url, {cache: "no-store"}).then(function (r) { return r.ok ? r.text() : null; }).then(function (v) {
+      if (v === null) return;
+      if (known === null) { known = v; return; }
+      if (v !== known) { if (busy()) { pill.hidden = false; } else { location.reload(); } }
+    }).catch(function () {});
+  }
+  tick();
+  setInterval(tick, 3000);
+})();
+</script>
 </body>
 </html>

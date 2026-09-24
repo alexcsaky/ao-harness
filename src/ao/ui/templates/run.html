@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ run_id }} · AO harness{% endblock %}
-{% block head %}{% if refresh %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block poll %}{{ '/runs/' ~ run_id ~ '/version' if not ov.stopped and not ov.continued_in }}{% endblock %}
 {% block nav %}<nav aria-label="On this page">
 <a href="#needs">Needs you</a><a href="#agents">Agents</a><a href="#actions">Outside actions</a>
 {% if ov.threads %}<a href="#email">Email</a>{% endif %}{% if claims %}<a href="#claims">Claims</a>{% endif %}{% if ov.jobs %}<a href="#jobs">Jobs</a>{% endif %}
@@ -14,7 +14,7 @@
 <p class="lede">Run {{ run_id }}.
 {% if ov.continued_in %}<span class="tone quiet">Carried on in another run</span>. Act in
 <a href="/runs/{{ ov.continued_in }}">{{ ov.continued_in }}</a>; nothing sent here would reach it.
-{% elif live %}<span class="tone ok">Running</span>. Refresh to see new activity.{% else %}<span class="tone quiet">Finished</span>. You can read everything, but nothing can be sent to it.{% endif %}</p>
+{% elif live %}<span class="tone ok">Running</span>. This page updates by itself when something happens.{% else %}<span class="tone quiet">Finished</span>. You can read everything, but nothing can be sent to it.{% endif %}</p>
 
 {% if live %}
   {% if ov.frozen %}
@@ -31,7 +31,7 @@
   {% endif %}
 {% endif %}
 
-{% if banner %}<p class="sent-banner" role="status">✓ {{ banner }}{% if pending %} The run picks it up within 2 seconds; this page refreshes until it has.{% endif %}</p>{% endif %}
+{% if banner %}<p class="sent-banner" role="status">✓ {{ banner }}{% if pending %} The run picks it up within 2 seconds; this page updates when it has.{% endif %}</p>{% endif %}
 
 {# ------------------------------------------------------------------ the one loud element #}
 {% set n_needs = ov.queue|length + ov.open_questions|length + ov.paused|length + (1 if claims_waiting else 0) %}

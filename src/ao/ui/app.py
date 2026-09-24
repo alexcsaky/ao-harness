@@ -313,6 +313,24 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             inbox.close()
         return RedirectResponse(f"/runs/{run_id}?sent={decision}.{action_id}#needs", status_code=303)
 
+    def _version(run_dir: Path) -> str:
+        r = EventReader(run_dir)
+        try:
+            seq = r.last_seq()
+        finally:
+            r.close()
+        return f"{run_dir.name}:{seq}:{len(_pending(run_dir))}"
+
+    @app.get("/version", response_class=PlainTextResponse)
+    def all_versions():
+        """Changes whenever any run records an event or picks up one of Alex's actions (the pages poll it)."""
+        return PlainTextResponse(" ".join(_version(d) for d in sorted(runs_dir.glob("*")) if (d / "events.db").exists()))
+
+    @app.get("/runs/{run_id}/version", response_class=PlainTextResponse)
+    def run_version(run_id: str):
+        _open(runs_dir, run_id).close()
+        return PlainTextResponse(_version(runs_dir / run_id))
+
     @app.get("/", response_class=HTMLResponse)
     def runs(request: Request):
         rows = []
@@ -343,14 +361,12 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         on_way = {"questions": {p["question_id"] for p in pending if p["kind"] == "answer"},
                   "actions": {p["action_id"] for p in pending if p["kind"] in ("approve", "deny", "edit")},
                   "resumes": {p["to_agent"] for p in pending if p["kind"] == "resume"}}
-        now = datetime.now(timezone.utc)
-        fresh = any((now - datetime.fromisoformat(p["created_at"])).total_seconds() < 30 for p in pending)
         claims = _claims_files(runs_dir / run_id)
         claims_waiting = sum(1 for data in claims for c in data.get("claims", [])
                              if c.get("status") == "needs_you" and not c.get("alex"))
         return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost,
                                                                  "csrf": csrf, "pending": pending, "on_way": on_way,
-                                                                 "refresh": fresh, "banner": sent_banner(sent),
+                                                                 "banner": sent_banner(sent),
                                                                  "claims_waiting": claims_waiting,
                                                                  "claims": claims})
 

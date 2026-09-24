@@ -138,6 +138,10 @@ class EventReader:
     def close(self) -> None:
         self._conn.close()
 
+    def last_seq(self) -> int:
+        """The newest event's number (0 when empty): a cheap "has anything happened?" check for the UI."""
+        return int(self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0])
+
     def events(
         self,
         types: Iterable[str] | None = None,

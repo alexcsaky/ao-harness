@@ -20,7 +20,8 @@ async def test_ui_pages(tmp_path):
     home = c.get("/")
     assert home.status_code == 200 and "testrun" in home.text and "Finished" in home.text
     run = c.get("/runs/testrun")
-    assert run.status_code == 200
+    assert run.status_code == 200 and 'data-poll=""' in run.text  # a finished run doesn't poll
+    assert c.get("/version").text.startswith("testrun:") and c.get("/runs/nope/version").status_code == 404
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in run.text and "<script>alert" not in run.text
     assert "claude-opus-5-5" in run.text
     ev = c.get("/runs/testrun/events?type=model_call")
@@ -69,9 +70,11 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
                                                          "decision": "approve", "note": "ok"}, follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] == f"/runs/{run_dir.name}?sent=approve.A1#needs"
         seen["after"] = c.get(r.headers["location"]).text  # before the run has picked the approval up
+        seen["v_after"], seen["name"] = c.get(f"/runs/{run_dir.name}/version").text, run_dir.name
         seen["home"] = c.get("/").text
         await clock.sleep(60)
         seen["later"] = c.get(f"/runs/{run_dir.name}").text
+        seen["v_later"] = c.get(f"/runs/{run_dir.name}/version").text
         c.post(f"/runs/{run_dir.name}/control", data={"csrf": app.state.csrf, "action": "freeze", "reason": "test"})
         await clock.sleep(60)
         seen["frozen_page"] = c.get(f"/runs/{run_dir.name}").text
@@ -84,8 +87,9 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
     assert "FROZEN" in seen["frozen_page"]
     # Alex sees at once that his decision went through; the card goes when the run has picked it up
     assert "You approved A1." in seen["after"] and "Your decision was sent" in seen["after"]
-    assert 'http-equiv="refresh"' in seen["after"]
-    assert "Approval queue" not in seen["later"] and 'http-equiv="refresh"' not in seen["later"]
+    assert "Approval queue" not in seen["later"]
+    assert seen["v_after"] != seen["v_later"] and seen["v_later"].startswith(run_dir_name := seen["name"])
+    assert f'data-poll="/runs/{run_dir_name}/version"' in seen["later"]  # the live page polls for new activity
     assert "Needs you" in seen["home"] and "Approve or deny:" in seen["home"]  # the home page gathers every run's asks
     evs = events(res.run_dir)
     assert [e.payload["action"] for e in evs if e.type == "control"] == ["freeze", "unfreeze"]
