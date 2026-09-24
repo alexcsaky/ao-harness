@@ -80,6 +80,17 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
     else:
         parts.append("(no messages yet)")
 
+    dms = state.visible_dms(agent_id, rt.channel_history)
+    if dms or "send_dm" in lc.condition.agent(agent_id).tools:
+        parts += ["", f"# Direct messages (last {rt.channel_history} to or from you, oldest first)"]
+        for m in dms:
+            frm = "You" if m.sender == agent_id else names.get(m.sender, m.sender)
+            to = "you" if m.to == agent_id else names.get(m.to, m.to)
+            parts.append(f"[{_short_ts(m.business_ts)}] {frm} -> {to} (event {m.event_id}):\n{m.text}")
+        if not dms:
+            parts.append("(none yet)")
+        msgs = sorted(msgs + dms, key=lambda m: m.seq)
+
     actions = state.actions.get(agent_id, [])[-rt.digest_max_entries:] if rt.digest_max_entries else []
     parts += ["", "# Your recent actions (harness record, oldest first)"]
     if actions:

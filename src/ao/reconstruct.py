@@ -94,7 +94,12 @@ def reconstruct(run_dir: str | Path, *, write_transcript: bool = True) -> Recons
             return rep
         manifest = manifests[0].payload
         lc = _load_condition(reader, manifest)
-        rep.config_hash_ok = lc.config_hash == manifest["config_hash"]
+        # Check the manifest against the config exactly as stored (not re-validated), so adding
+        # config fields with defaults later never makes old runs look tampered with.
+        stored_hash = hash_obj({"config": manifest["config"],
+                                "files": {p: sha256_hex(reader.get_blob(s).decode("utf-8"))
+                                          for p, s in manifest["file_blobs"].items()}})
+        rep.config_hash_ok = stored_hash == manifest["config_hash"]
 
         from ao.runtime.context import system_prompt
 

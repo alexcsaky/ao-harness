@@ -28,6 +28,7 @@ KNOWN_TOOLS = {
     "memory_write",
     "memory_replace",
     "post_message",
+    "send_dm",
     "sleep_until",
 }
 
@@ -107,7 +108,20 @@ class Principal(Strict):
 
 
 class Communication(Strict):
-    topology: Literal["open_channel"]  # M1 adds dm, hub_and_spoke, broadcast, custom
+    """Who can see and send what. Enforced by ao.router, the only path between agents.
+
+    open_channel:  channel posts visible to everyone; DMs between any agents.
+    hub_and_spoke: only the coordinator's channel posts reach everyone; others' posts reach
+                   the coordinator (and Alex); DMs only to or from the coordinator.
+    broadcast:     only the coordinator posts to the channel; others DM the coordinator.
+    custom:        each agent's posts and DMs reach only its listed neighbours.
+    Alex (the principal) always sees everything.
+    """
+
+    topology: Literal["open_channel", "hub_and_spoke", "broadcast", "custom"]
+    dm_enabled: bool = True
+    coordinator: str | None = None
+    adjacency: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class RuntimePolicy(Strict):
@@ -166,6 +180,14 @@ class Condition(Strict):
             raise ValueError("duplicate agent ids")
         if not ids:
             raise ValueError("at least one agent required")
+        com = self.communication
+        if com.topology in ("hub_and_spoke", "broadcast") and com.coordinator not in ids:
+            raise ValueError(f"topology {com.topology} needs communication.coordinator set to an agent id")
+        if com.topology == "custom":
+            bad = {a for a in com.adjacency if a not in ids} | {b for v in com.adjacency.values() for b in v
+                                                              if b not in ids}
+            if bad or set(com.adjacency) != set(ids):
+                raise ValueError("custom topology needs an adjacency list for every agent, naming only agents")
         return self
 
     def agent(self, agent_id: str) -> AgentSpec:

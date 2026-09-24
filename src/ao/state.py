@@ -30,6 +30,8 @@ class ChannelMessage:
     text: str
     business_ts: str
     visible_to: list[str]
+    channel: str = "team"  # 'team' | 'dm'
+    to: str | None = None  # recipient of a DM
 
 
 @dataclass
@@ -90,7 +92,8 @@ class HarnessState:
                 blocks[p["block"]] = MemoryBlock(p["content"], p["version"], ev.event_id)
         elif ev.type == "message":
             self.channel.append(ChannelMessage(ev.event_id, ev.seq, p["sender"], p["sender_kind"], p["text"],
-                                               ev.business_ts, p["visible_to"]))
+                                               ev.business_ts, p["visible_to"], p.get("channel", "team"),
+                                               p.get("to")))
             self.mentions[ev.event_id] = list(p.get("mentions", []))
         elif ev.type == "tool_call":
             self.actions.setdefault(ev.agent_id, []).append(ActionRecord(
@@ -108,8 +111,9 @@ class HarnessState:
                            for k, b in sorted(blocks.items())}
                        for a, blocks in sorted(self.memory.items()) if a not in reset_memory},
             "channel": [{"event_id": m.event_id, "sender": m.sender, "sender_kind": m.sender_kind, "text": m.text,
-                         "business_ts": m.business_ts, "visible_to": m.visible_to,
-                         "mentions": self.mentions.get(m.event_id, [])} for m in self.channel[-channel_keep:]],
+                         "business_ts": m.business_ts, "visible_to": m.visible_to, "channel": m.channel,
+                         "to": m.to, "mentions": self.mentions.get(m.event_id, [])}
+                        for m in self.channel[-channel_keep:]],
             "actions": {a: [{"event_id": r.event_id, "wake_id": r.wake_id, "business_ts": r.business_ts,
                              "tool": r.tool, "args": r.args, "result_preview": r.result_preview,
                              "is_error": r.is_error} for r in recs[-actions_keep:]]
@@ -125,7 +129,8 @@ class HarnessState:
             self.memory[a] = {k: MemoryBlock(b["content"], b["version"], b["event_id"]) for k, b in blocks.items()}
         for m in st["channel"]:
             self.channel.append(ChannelMessage(m["event_id"], seq, m["sender"], m["sender_kind"], m["text"],
-                                               m["business_ts"], m["visible_to"]))
+                                               m["business_ts"], m["visible_to"], m.get("channel", "team"),
+                                               m.get("to")))
             self.mentions[m["event_id"]] = list(m["mentions"])
         for a, recs in st["actions"].items():
             self.actions[a] = [ActionRecord(r["event_id"], seq, r["wake_id"], r["business_ts"], r["tool"], r["args"],
@@ -152,7 +157,12 @@ class HarnessState:
         return self.memory.get(agent_id, {})
 
     def visible_channel(self, agent_id: str, limit: int) -> list[ChannelMessage]:
-        msgs = [m for m in self.channel if agent_id in m.visible_to or "*" in m.visible_to]
+        """Team-channel messages this agent can see (the router set visible_to)."""
+        msgs = [m for m in self.channel if m.channel == "team" and (agent_id in m.visible_to or "*" in m.visible_to)]
+        return msgs[-limit:] if limit else []
+
+    def visible_dms(self, agent_id: str, limit: int) -> list[ChannelMessage]:
+        msgs = [m for m in self.channel if m.channel == "dm" and agent_id in (m.sender, m.to)]
         return msgs[-limit:] if limit else []
 
     def agent_hash(self, agent_id: str) -> str:

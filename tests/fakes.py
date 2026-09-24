@@ -64,7 +64,7 @@ async def team_run(tmp_path: Path, scripts: dict, *, minutes: float = 60, cond_p
     """Run several agents concurrently on simulated time, one scripted fake model per agent."""
     from ao.clock import SimClock
 
-    lc = load_condition(cond_path, root=REPO)
+    lc = kw.pop("lc", None) or load_condition(cond_path, root=REPO)
     calls: list = []
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler(calls)))
     models = {aid: (s if isinstance(s, FakeModelClient) else FakeModelClient(s)) for aid, s in scripts.items()}
