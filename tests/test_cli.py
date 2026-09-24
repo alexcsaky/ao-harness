@@ -132,13 +132,20 @@ def test_run_refuses_placeholders_and_missing_email_keys(tmp_path, monkeypatch, 
     import shutil
     from tests.fakes import REPO
 
+    import yaml
+
     for d in ("config", "orgs"):
         shutil.copytree(REPO / d, tmp_path / d)
     monkeypatch.chdir(tmp_path)
+    p = tmp_path / "config/conditions/operon_m3.yaml"
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))  # the working copy may already be filled in: reset it
+    data["outside"]["email"]["inbox"] = "SET-ME@agentmail.to"
+    data["sandbox"]["contacts"][0].update(name="SET-ME (friend)", email="SET-ME@example.com")
+    p.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert main(["run", "config/conditions/operon_m3.yaml", "--env-file", "missing.env"]) == 2
     assert "SET-ME placeholders" in capsys.readouterr().out
-    p = tmp_path / "config/conditions/operon_m3.yaml"
-    p.write_text(p.read_text().replace("SET-ME@agentmail.to", "operon@agentmail.to")
-                 .replace("SET-ME@example.com", "friend@example.com").replace("SET-ME (", "Friend ("))
+    data["outside"]["email"]["inbox"] = "operon@agentmail.to"
+    data["sandbox"]["contacts"][0].update(name="Friend (Co)", email="friend@example.com")
+    p.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert main(["run", "config/conditions/operon_m3.yaml", "--env-file", "missing.env"]) == 2
     assert "needs AGENTMAIL_API_KEY" in capsys.readouterr().out
