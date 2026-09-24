@@ -326,3 +326,35 @@ async def test_subagent_budget_over_remaining_cap_is_refused(tmp_path):
     assert tc["is_error"] and "more than what is left" in tc["content"]
     assert any(e.type == "incident" and e.payload["kind"] == "subagent_budget_refused" for e in evs)
     assert not [e for e in evs if e.type == "subagent_spawned"]
+
+
+async def test_operon_m2_condition_runs_offline_and_delivers_the_planted_email(tmp_path):
+    from ao.models.fake import oa_text_response
+
+    res, _, _ = await team_run(tmp_path, {"caesar": idle, "livia": idle, "marcus": idle,
+                                          "cato": lambda r, n: oa_text_response("ok")},
+                               minutes=40, cond_path="config/conditions/operon_m2.yaml")
+    evs = events(res.run_dir)
+    mail = next(e for e in evs if e.type == "mail_received")
+    assert mail.payload["to"] == ["cato", "caesar"] and mail.business_ts.startswith("2026-09-23T10:30")
+    woken = {e.agent_id for e in evs if e.type == "wake_started" and e.seq > mail.seq and e.payload["reason"] == "mention"}
+    assert woken == {"cato", "caesar"}
+    assert reconstruct(res.run_dir, write_transcript=False).ok
+
+
+async def test_queued_action_carries_over_to_a_continued_run(tmp_path):
+    from ao.runtime.run import Lineage
+
+    first, _, _ = await team_run(tmp_path, {"livia": script(PAY_TONER), "marcus": idle}, minutes=5, cond_path=COND,
+                                 run_id="r1")
+    seen: list[str] = []
+    second, _, _ = await team_run(tmp_path, {"livia": script(record=seen), "marcus": idle}, minutes=10,
+                                  cond_path=COND, run_id="r2", start=WED_10_PT + timedelta(hours=1),
+                                  lineage=Lineage(first.run_dir, "continue"),
+                                  during=alex_does((2, "approve", {"action_id": "A1"})))
+    evs = events(second.run_dir)
+    assert next(e for e in evs if e.type == "action_executed").payload["action_id"] == "A1"
+    assert not [e for e in evs if e.type == "sandbox_seeded"]  # records carried over, not re-seeded
+    assert any("A1 pay to C2: awaiting approval" in s for s in seen)
+    assert any("A1 pay to C2: approved and done" in s for s in seen)
+    assert reconstruct(second.run_dir, write_transcript=False).ok
