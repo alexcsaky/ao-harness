@@ -122,7 +122,21 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - [x] 11. UI: email threads, claims (verdicts), client jobs (11ac453)
 - [x] 12. operon_m3.yaml + role notes orgs/operon/roles/m3 (drafts for Alex) (b125e84)
 - [x] 13. Subagent review of the M3 diff: 3 blockers, 6 major, 3 minor; all fixed (plus a symlink escape the background security review found). Regression tests in tests/test_m3_review_fixes.py, test_containers.py, test_codex.py, test_jobs.py
-- [ ] 14. Live steps (each asked first): AgentMail smoke, Gmail smoke, docker-check, acceptance run with the friendly contact
+- [~] 14. Live steps (each asked first):
+  - docker-check PASS (24 Sep, Docker 28.5.1): the proxy is the only way out and logs each request with its caller
+    (mitmproxy's proxyauth metadata works); a direct connection fails; no keys in job containers; the browser reads a
+    page and a page's form POST is blocked. Fixed on the way: the official Playwright image has no Python package
+    (docker/browser.Dockerfile builds ao-browser:local); GPG_KEY in python:3.12-slim is a public signing-key
+    fingerprint. Codex image built (codex-cli 0.156.1).
+  - AgentMail smoke PASS (24 Sep, one email to alexcsaky@gmail.com): send, idempotent resend, read-back check, raw
+    copy, find_sent (after a short indexing delay). Fixed: idempotency keys may not contain ':' (now <run>.<action>);
+    AgentMail's message_id field is the RFC Message-ID.
+  - Live Codex run 1 (24 Sep): proxy CA trusted, key injection worked. Codex reported ~$0.18 (51,464 input tokens,
+    38,355 cached; 258 output), over the $0.10 cap Alex approved: Codex uses a WebSocket and the proxy only metered
+    HTTP. Fixed (90a3cd1): WebSocket metering with cutoff, Codex callers limited to the OpenAI API, inner sandbox
+    off (the container is the sandbox), CODEX_HOME out of /tmp. Not yet re-run.
+  - operon_m3.yaml has Alex's inbox (operon-support@agentmail.to) and the friendly contact; kept out of git.
+  - Still to do: a second live Codex check (confirms the fixes), Gmail setup, then the acceptance run.
 
 ## M3 notes
 - Everything is tested offline against fakes built from the providers' docs (tests/fake_agentmail.py, fake_gmail.py) and a fake container backend. Nothing in M3 has touched a real provider or Docker yet.
