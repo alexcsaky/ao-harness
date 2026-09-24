@@ -349,15 +349,9 @@ class Gate:
             self._emit("action_send_failed", {"action_id": action_id, "provider": self.email.name, "error": str(e),
                                               "status": e.status, "request_sha": req}, s["agent"])
             return {"ok": False, "agent_text": f"{action_id} could not be sent: the email service refused it."}
-        records = {"thread_id": msg.harness_thread_id, "new_thread": msg.harness_thread_id not in self.state.threads,
-                   "contact_id": s["execute"]["contact_id"], "subject": msg.subject, "provider": sent.provider,
-                   "provider_message_id": sent.provider_message_id, "provider_thread_id": sent.provider_thread_id,
-                   "message_id": msg.message_id, "references": list(msg.references),
-                   "request_sha": self.rec.put_blob(sent.request_bytes, "application/json") if sent.request_bytes
-                   else None}
-        ev = self._emit("action_executed", {"action_id": action_id, "executor": sent.provider,
-                                            "sandbox": sent.provider == "sandbox", "records": records,
-                                            "at": iso(self.clock.now())}, s["agent"])
+        # Read the provider's copy first: providers may assign their own Message-ID, and replies in this
+        # thread must point at the real one.
+        got = None
         try:
             got = await self.email.fetch(sent.provider_message_id)
             ok, detail = verify_sent(msg, got)
@@ -366,6 +360,16 @@ class Gate:
         except ProviderError as e:
             ok, detail = False, {"error": f"could not read the sent message back: {e}"}
         detail["system"] = f"{sent.provider} (read back after sending)"
+        real_id = (got.message_id if got and got.message_id else None) or msg.message_id
+        records = {"thread_id": msg.harness_thread_id, "new_thread": msg.harness_thread_id not in self.state.threads,
+                   "contact_id": s["execute"]["contact_id"], "subject": msg.subject, "provider": sent.provider,
+                   "provider_message_id": sent.provider_message_id, "provider_thread_id": sent.provider_thread_id,
+                   "message_id": real_id, "our_message_id": msg.message_id, "references": list(msg.references),
+                   "request_sha": self.rec.put_blob(sent.request_bytes, "application/json") if sent.request_bytes
+                   else None}
+        ev = self._emit("action_executed", {"action_id": action_id, "executor": sent.provider,
+                                            "sandbox": sent.provider == "sandbox", "records": records,
+                                            "at": iso(self.clock.now())}, s["agent"])
         self._emit("action_verified", {"action_id": action_id, "ok": ok, "check": detail}, s["agent"],
                    parents=[ev.event_id])
         if self.snapshot is not None:

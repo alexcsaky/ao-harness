@@ -31,7 +31,8 @@ from ao.store.eventstore import EventReader, EventStore
 from ao.tools import registry_for
 
 KEY_NAMES = ["ANTHROPIC_API_KEY", "EXA_API_KEY", "JINA_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
-             "TYPESAFE_API_KEY"]
+             "TYPESAFE_API_KEY", "AGENTMAIL_API_KEY", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET",
+             "GMAIL_REFRESH_TOKEN"]
 
 
 @dataclass

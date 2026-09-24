@@ -157,4 +157,8 @@ def make_provider(cfg: Any, *, world: SandboxWorld, clock: Any, http: Any, keys:
     """The provider a condition asks for. Real providers read their keys from .env only."""
     if cfg is None or cfg.provider == "sandbox":
         return SandboxEmail(world, clock)
+    if cfg.provider == "agentmail":
+        from ao.outside.agentmail import AgentMailProvider
+
+        return AgentMailProvider(http, keys.get("AGENTMAIL_API_KEY"), cfg.inbox, base=cfg.api_base)
     raise ValueError(f"email provider {cfg.provider!r} is not available yet")

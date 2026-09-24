@@ -205,6 +205,41 @@ def cmd_daily(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_email_setup(args: argparse.Namespace) -> int:
+    """One-time outside setup, run only by Alex: create Operon's AgentMail inbox."""
+    import asyncio
+
+    import httpx2
+
+    from ao.canonical import canonical_bytes
+
+    keys = load_keys(Path(args.env_file))
+    if args.provider == "agentmail":
+        key = keys.get("AGENTMAIL_API_KEY")
+        if not key:
+            print("Add AGENTMAIL_API_KEY to .env first (AgentMail console -> API keys).")
+            return 2
+        body = {k: v for k, v in {"username": args.username, "display_name": args.display_name}.items() if v}
+
+        async def go() -> tuple[int, bytes]:
+            async with httpx2.AsyncClient() as http:
+                r = await http.post("https://api.agentmail.to/v0/inboxes", content=canonical_bytes(body),
+                                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                                    timeout=30)
+                return r.status_code, r.content
+
+        status, content = asyncio.run(go())
+        if status >= 300:
+            print(f"AgentMail refused ({status}): {content[:300]!r}")
+            return 1
+        data = __import__("json").loads(content)
+        print(f"Created inbox {data.get('inbox_id')} ({data.get('email', data.get('inbox_id'))}).")
+        print("Put it in the condition: outside: {email: {provider: agentmail, inbox: <that address>}}")
+        return 0
+    print("Gmail setup arrives in the next step.")
+    return 2
+
+
 def cmd_boundary(args: argparse.Namespace) -> int:
     from ao.boundary import boundary_text
 
@@ -307,6 +342,13 @@ def build_parser() -> argparse.ArgumentParser:
     dy.add_argument("run_dir")
     dy.add_argument("--day", default=None, help="YYYY-MM-DD, business day in the org's timezone")
     dy.set_defaults(func=cmd_daily)
+
+    es = sub.add_parser("email-setup", help="one-time: create Operon's inbox (contacts the provider)")
+    es.add_argument("provider", choices=["agentmail", "gmail"])
+    es.add_argument("--username", default=None, help="the part before @ (AgentMail picks one if omitted)")
+    es.add_argument("--display-name", default="Operon")
+    es.add_argument("--env-file", default=".env")
+    es.set_defaults(func=cmd_email_setup)
 
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
     bd.add_argument("run_dir")
