@@ -49,8 +49,7 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, build_codex: bool 
     run_dir = work_dir / run_id
     run_dir.mkdir(parents=True)
     try:
-        backend.start_run(run_id, run_dir, key_secret="check-secret", openai_key=None)
-        time.sleep(3)  # mitmproxy writes its CA on start
+        backend.start_run(run_id, run_dir, openai_key=None)  # waits for the proxy's CA certificate
         cid = backend.start_container(run_id, "J0", image=cfg.job_image, workspace=run_dir / "work",
                                       env=proxy_env("J0"))
         via = backend.exec(cid, ["python", "-c", f"import urllib.request;print(urllib.request.urlopen('{PROBE_URL}',"
@@ -74,7 +73,8 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, build_codex: bool 
         bws.mkdir()
         shutil.copyfile(Path(__file__).with_name("browse_script.py"), bws / "ao_browse.py")
         post_page = "data:text/html,<form method=post action='https://example.com/'></form><script>document.forms[0].submit()</script>"
-        bid = backend.start_container(run_id, "browser", image=cfg.browser_image, workspace=bws, env=proxy_env("browser"))
+        bid = backend.start_container(run_id, "browser", image=cfg.browser_image, workspace=bws, env=proxy_env("browser"),
+                                      user="pwuser")
         for label, url, want in (("the browser reads a page", PROBE_URL, "Example Domain"),
                                  ("a page's form POST is blocked", post_page, None)):
             call = {"url": url, "wait_for_text": None, "shot": None, "caller": "browser",

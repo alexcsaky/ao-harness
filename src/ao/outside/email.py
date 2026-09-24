@@ -66,6 +66,7 @@ class FetchedEmail:
     received_at: str | None = None
     from_name: str = ""
     attachments: list[str] = field(default_factory=list)  # file names
+    cc: list[str] = field(default_factory=list)  # Cc and Bcc addresses, if the provider shows them
 
 
 class EmailProvider(Protocol):
@@ -90,6 +91,15 @@ class ProviderError(Exception):
         self.request_bytes, self.response_bytes = request_bytes, response_bytes
 
 
+def html_to_text(html: str) -> str:
+    """Readable text from an HTML-only email (tags dropped, entities decoded), so it can be read and checked."""
+    import html as h
+
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>", "\n", text)
+    return h.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+
+
 def with_footer(body: str, footer: str | None) -> str:
     """The harness appends the footer; agents never write or remove it."""
     if not footer:
@@ -111,7 +121,8 @@ def verify_sent(msg: OutgoingEmail, got: FetchedEmail) -> tuple[bool, dict[str, 
     not identical; any extra text is recorded."""
     ours, theirs = _norm(msg.text), _norm(got.text)
     checks = {
-        "recipient": msg.to_email.lower() in [t.lower() for t in got.to],
+        # Exactly the approved recipient: nobody added in To, Cc or Bcc.
+        "recipient": sorted({t.lower() for t in got.to}) == [msg.to_email.lower()] and not got.cc,
         "subject": got.subject.strip() == msg.subject.strip(),
         "body_contains_approved_text": ours in theirs,
         "threading": (msg.in_reply_to is None or got.in_reply_to == msg.in_reply_to),

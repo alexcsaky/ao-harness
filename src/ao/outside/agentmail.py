@@ -23,7 +23,7 @@ from urllib.parse import quote
 import httpx2
 
 from ao.canonical import canonical_bytes
-from ao.outside.email import FetchedEmail, OutgoingEmail, ProviderError, SentEmail
+from ao.outside.email import FetchedEmail, OutgoingEmail, ProviderError, SentEmail, html_to_text
 
 API = "https://api.agentmail.to/v0"
 ACTION_HEADER = "X-AO-Action-Id"
@@ -133,7 +133,9 @@ def _fetched(m: dict[str, Any], raw: bytes | None) -> FetchedEmail:
     headers = {k.lower(): v for k, v in (m.get("headers") or {}).items()}
     return FetchedEmail(
         provider_message_id=m["message_id"], provider_thread_id=m["thread_id"], from_email=address_of(m.get("from")),
-        to=[address_of(t) for t in (m.get("to") or [])], subject=m.get("subject") or "", text=m.get("text") or "",
+        to=[address_of(t) for t in (m.get("to") or [])], subject=m.get("subject") or "",
+        text=m.get("text") or m.get("extracted_text") or html_to_text(m.get("html") or m.get("extracted_html") or ""),
+        cc=[address_of(t) for t in (m.get("cc") or []) + (m.get("bcc") or [])],
         message_id=headers.get("message-id"), in_reply_to=m.get("in_reply_to"), references=list(m.get("references") or []),
         raw=raw, received_at=m.get("timestamp"), from_name=name_of(m.get("from")),
         attachments=[a.get("filename") or "" for a in (m.get("attachments") or [])])

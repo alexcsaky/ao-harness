@@ -68,7 +68,8 @@ class SendEmailArgs(BaseModel):
     to_contact_id: str | None = Field(default=None, max_length=200, description="A contact record ID (C<n>) for a "
                                                                                "new thread.")
     thread_id: str | None = Field(default=None, max_length=200, description="An existing thread (TH<n>) to reply in.")
-    subject: str = Field(min_length=1, max_length=200)
+    subject: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$",
+                         description="One line. For a reply, the thread's subject is used (Re: ...).")
     body: str = Field(min_length=1, max_length=20000)
     attachments: list[str] = Field(default_factory=list, max_length=5,
                                    description="Deliverables to attach, by id (AR<n>, from job_deliver).")
@@ -96,14 +97,22 @@ class InvoiceArgs(BaseModel):
     rationale: str = RATIONALE
 
 
+def emails_sent_on(state: Any, day: str) -> int:
+    """Emails that went out (or are going out) on this business day, by the day they were sent."""
+    return sum(1 for s in state.staged.values()
+               if s["class"] in ("email_send", "email_reply") and s["status"] in ("executing", "executed")
+               and s.get("sent_day") == day)
+
+
 def emails_today(state: Any, clock: Any, cfg: Any) -> int:
-    """Emails sent or on their way today (org's business day), replies included: the daily cap counts these."""
+    """For staging a new email: those sent today plus every email still waiting to go (whenever proposed),
+    since any of them could go out today. The re-check at sending time counts only what actually went."""
     from zoneinfo import ZoneInfo
 
     day = clock.now().astimezone(ZoneInfo(cfg.condition.org.timezone)).date().isoformat()
-    live = ("queued", "approved", "allowed", "executing", "executed")
-    return sum(1 for s in state.staged.values()
-               if s["class"] in ("email_send", "email_reply") and s["status"] in live and s["business_ts"][:10] == day)
+    waiting = sum(1 for s in state.staged.values()
+                  if s["class"] in ("email_send", "email_reply") and s["status"] in ("queued", "approved", "allowed"))
+    return emails_sent_on(state, day) + waiting
 
 
 def _target(c: dict[str, Any] | None, given: str) -> dict[str, Any]:
@@ -195,7 +204,10 @@ async def send_email(args: SendEmailArgs, ctx: Any) -> ToolOutcome:
         contact = st.contacts.get(given)
         if contact is None:
             findings += _unknown_record(given, "contact")
-    written = {"subject": args.subject, "body": args.body}
+    subject = args.subject
+    if thread is not None:  # replies keep the thread's subject (providers send it that way; Gmail threads by it)
+        subject = "Re: " + re.sub(r"^(re:\s*)+", "", thread["subject"], flags=re.I)
+    written = {"subject": subject, "body": args.body}
     missing = [a for a in args.attachments if a not in st.artefacts]
     if missing:
         return ToolOutcome(f"No deliverable {', '.join(missing)}; package files with job_deliver first.",
@@ -216,7 +228,7 @@ async def send_email(args: SendEmailArgs, ctx: Any) -> ToolOutcome:
     p = Proposal("email_reply" if thread else "email_send", "send_email", args.model_dump(), _target(contact, given),
                  written, args.rationale,
                  {"contact_id": contact["id"] if contact else None, "thread_id": args.thread_id,
-                  "subject": args.subject, "body": args.body, "attachments": list(args.attachments)},
+                  "subject": subject, "body": args.body, "attachments": list(args.attachments)},
                  findings=findings, min_level=min_level, min_level_reason=reason)
     return await ctx.gate.submit(ctx.agent_id, ctx.wake_id, p)
 

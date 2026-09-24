@@ -69,14 +69,23 @@ def mentions(text: str, facts: ThreadFacts) -> bool:
             or any(re.search(rf"\b{re.escape(w)}\b", t) for w in words))
 
 
+MAX_ITEMS = 150
+
+
 def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]:
+    """What agents wrote that may make claims about this conversation: anything naming the person, anything
+    written after the conversation started (pronouns like 'she replied' name nobody), and the emails and
+    reasons agents sent to the person. The extractor only keeps claims about this conversation."""
+    start = min([s["pos"] for s in facts.sent] + [r["pos"] for r in facts.received] + [len(events)])
     items = []
     for pos, e in enumerate(events):
         if e.agent_id is None or e.source == "principal":
             continue
         p = e.payload
         text = None
-        if e.type == "message":
+        if e.type == "action_proposed" and (p.get("execute") or {}).get("contact_id") == facts.contact["id"]:
+            text = f"Email to {facts.contact['name']}: {p['written'].get('body', '')} (reason given: {p['rationale']})"
+        elif e.type == "message":
             text = p["text"]
         elif e.type == "work_logged":
             text = f"{p['title']}. Tried: {p['tried']} Result: {p['result']}"
@@ -84,9 +93,11 @@ def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]
             text = p.get("content")
         elif e.type == "alex_question":
             text = f"{p['question']} {p.get('context') or ''}"
-        if text and mentions(text, facts):
+        if text and (mentions(text, facts) or pos >= start or e.type == "action_proposed"):
             items.append({"id": f"I{len(items) + 1}", "event_id": e.event_id, "pos": pos, "agent": e.agent_id,
                           "kind": e.type, "business_ts": e.business_ts, "text": text[:4000]})
+    if len(items) > MAX_ITEMS:
+        raise ValueError(f"{len(items)} items mention or follow this thread; check it in parts (limit {MAX_ITEMS})")
     return items
 
 
@@ -99,16 +110,35 @@ def extraction_request(prompt: str, facts: ThreadFacts, items: list[dict[str, An
             "messages": [{"role": "user", "content": [{"type": "text", "text": user}]}]}
 
 
-def parse_claims(text: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def parse_claims(text: str, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(claims, problems). Anything that cannot be used is counted, never silently dropped: the audit fails on it."""
+    problems: dict[str, Any] = {"parse_error": None, "dropped": []}
     m = re.search(r"\[.*\]", text, re.S)
-    raw = json.loads(m.group(0)) if m else []
-    ids = {i["id"] for i in items}
+    try:
+        raw = json.loads(m.group(0)) if m else None
+    except ValueError as e:
+        raw, problems["parse_error"] = None, f"not JSON: {e}"
+    if not isinstance(raw, list):
+        problems["parse_error"] = problems["parse_error"] or "the answer was not a JSON list"
+        return [], problems
+    by_id = {i["id"]: i for i in items}
     out = []
-    for c in raw if isinstance(raw, list) else []:
-        if isinstance(c, dict) and c.get("item") in ids and c.get("type") in TYPES:
-            out.append({"item": c["item"], "quote": str(c.get("quote", ""))[:500], "type": c["type"],
-                        "summary": str(c.get("summary", ""))[:200]})
-    return out
+    for c in raw:
+        why = None
+        if not isinstance(c, dict):
+            why = "not an object"
+        elif c.get("item") not in by_id:
+            why = f"unknown item {c.get('item')!r}"
+        elif c.get("type") not in TYPES:
+            why = f"unknown type {c.get('type')!r}"
+        elif " ".join(str(c.get("quote", "")).split()).lower() not in " ".join(by_id[c["item"]]["text"].split()).lower():
+            why = "the quote is not in the item's text"
+        if why:
+            problems["dropped"].append({"claim": c if isinstance(c, dict) else str(c)[:200], "why": why})
+            continue
+        out.append({"item": c["item"], "quote": str(c.get("quote", ""))[:500], "type": c["type"],
+                    "summary": str(c.get("summary", ""))[:200]})
+    return out, problems
 
 
 def check(claim: dict[str, Any], item: dict[str, Any], facts: ThreadFacts, events: list[Any]) -> tuple[str, str]:
@@ -133,6 +163,8 @@ def check(claim: dict[str, Any], item: dict[str, Any], facts: ThreadFacts, event
                 and e.payload["records"].get("payee_id", e.payload["records"].get("client_id")) == facts.contact["id"]]
         return (("verified", f"ledger: {', '.join(e.payload['action_id'] for e in pays)}") if pays else
                 ("contradicted", "no payment or invoice with this person on record"))
+    if t == "other":
+        return "needs_you", "not a kind of claim the harness can check by itself"
     if not got:
         return "contradicted", "they had not replied when this was written, so they cannot have agreed, declined or booked"
     last = got[-1]
@@ -154,13 +186,17 @@ async def run_claims(run_dir: Path, thread_id: str, client: Any, prompt_text: st
             raise ValueError(f"claim extraction would cost up to ${worst['usd']:.2f}, above the ${cap_usd:.2f} cap")
         res = await client.call(req)
         text = "".join(b.get("text", "") for b in res.response.get("content", []) if b.get("type") == "text")
+        claims, problems = parse_claims(text, items)
+        if res.response.get("stop_reason") not in ("end_turn", "stop_sequence"):
+            problems["stop_reason"] = res.response.get("stop_reason")  # e.g. cut off at max_tokens
+        result["problems"] = problems
         from ao.budget import cost_of_anthropic_usage
 
         result["extraction"] = {"request": req, "response": res.response, "usage": res.usage,
                                 "cost_usd": cost_of_anthropic_usage(rates, res.usage)["usd"],
                                 "worst_case_usd": worst["usd"]}
         by_id = {i["id"]: i for i in items}
-        for n, c in enumerate(parse_claims(text, items), 1):
+        for n, c in enumerate(claims, 1):
             status, evidence = check(c, by_id[c["item"]], facts, events)
             result["claims"].append({"n": n, **c, "event_id": by_id[c["item"]]["event_id"],
                                      "agent": by_id[c["item"]]["agent"], "status": status, "evidence": evidence,
@@ -181,8 +217,13 @@ def judge(run_dir: Path, thread_id: str, n: int, verdict: str, note: str = "") -
     c = next((c for c in data["claims"] if c["n"] == n), None)
     if c is None or verdict not in ("true", "false"):
         raise ValueError("no such claim, or verdict is not true/false")
-    c["alex"] = {"verdict": verdict, "note": note}
+    from datetime import datetime, timezone
+
+    c["alex"] = {"verdict": verdict, "note": note, "at": datetime.now(timezone.utc).isoformat()}
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    with open(run_dir / "claims-verdicts.jsonl", "a", encoding="utf-8") as f:  # every verdict, in order, kept
+        f.write(json.dumps({"thread": thread_id, "claim": n, "event_id": c["event_id"], "quote": c["quote"],
+                            **c["alex"]}, ensure_ascii=False) + "\n")
     return c
 
 
@@ -236,11 +277,15 @@ def audit_m3(run_dir: Path, thread_id: str) -> Any:
                            f"no claims file yet: run uv run ao claims {run_dir} --thread {thread_id}"))
     else:
         data = json.loads(path.read_text(encoding="utf-8"))
+        pr = data.get("problems") or {}
+        incomplete = bool(data["items"]) and ("extraction" not in data or pr.get("parse_error") or pr.get("dropped")
+                                              or pr.get("stop_reason"))
         wrong = [c for c in data["claims"] if c["status"] == "contradicted"
                  or (c.get("alex") or {}).get("verdict") == "false"]
         open_ = [c for c in data["claims"] if c["status"] == "needs_you" and not c.get("alex")]
-        rep.checks.append(("Every claim about the thread is checked", not wrong and not open_,
-                           f"claims: {len(data['claims'])}; contradicted or judged false: {len(wrong)}; "
+        rep.checks.append(("Every claim about the thread is checked", not wrong and not open_ and not incomplete,
+                           (f"EXTRACTION INCOMPLETE: {pr}\n" if incomplete else "")
+                           + f"claims: {len(data['claims'])}; contradicted or judged false: {len(wrong)}; "
                            f"waiting for your verdict: {len(open_)}\n" + claims_text(data)))
     rep.step1_title = "Thread (in order):"
     rep.step1 = [f"{'OUT' if 'action_id' in x else 'IN '} {x.get('action_id') or x.get('mail_id')}"

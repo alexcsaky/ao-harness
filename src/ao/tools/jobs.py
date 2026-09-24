@@ -226,7 +226,8 @@ async def job_list_files(args: ListArgs, ctx: Any) -> ToolOutcome:
     restore_workspace(ctx, job)
     ws = workspace_of(ctx, args.job_id)
     lines = [f"- {f.relative_to(ws).as_posix()} ({f.stat().st_size} bytes)" for f in workspace_files(ws)]
-    return ToolOutcome(f"Files in {args.job_id}:\n" + ("\n".join(lines) or "(none)"), digest=f"listed {args.job_id}")
+    listing = fence("\n".join(lines), source=f"job {args.job_id} file names") if lines else "(none)"
+    return ToolOutcome(f"Files in {args.job_id}:\n{listing}", digest=f"listed {args.job_id}")
 
 
 async def job_exec(args: ExecArgs, ctx: Any) -> ToolOutcome:
@@ -236,15 +237,16 @@ async def job_exec(args: ExecArgs, ctx: Any) -> ToolOutcome:
     if err:
         return err
     mgr = ctx.containers
-    problem = mgr.ensure_started()
+    problem = await mgr.ensure_started()
     if problem:
         return ToolOutcome(f"The job container cannot start right now ({problem}).", is_error=True,
                            digest="job_exec: containers unavailable")
     restore_workspace(ctx, job)
-    cid = mgr.container(args.job_id, agent=job["owner"], image=mgr.cfg.job_image, workspace=workspace_of(ctx, args.job_id))
+    cid = await mgr.container(args.job_id, agent=job["owner"], image=mgr.cfg.job_image,
+                              workspace=workspace_of(ctx, args.job_id))
     timeout = min(args.timeout_seconds, mgr.cfg.max_exec_seconds)
     t0 = time.monotonic()
-    res = mgr.backend.exec(cid, ["sh", "-c", args.command], timeout=timeout)
+    res = await mgr.exec(cid, ["sh", "-c", args.command], timeout=timeout)
     took = round(time.monotonic() - t0, 2)
     files = record_workspace(ctx, args.job_id, "exec")
     n = mgr.cfg.output_chars

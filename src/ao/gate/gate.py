@@ -335,7 +335,8 @@ class Gate:
         # Logged before the provider is called: if the process dies mid-send, the next start finds this
         # and asks the provider whether it went (exactly once, never twice).
         self._emit("action_executing", {"action_id": action_id, "provider": self.email.name,
-                                        "outgoing": asdict(msg)}, s["agent"])
+                                        "outgoing": asdict(msg), "contact_id": ex["contact_id"],
+                                        "new_thread": msg.harness_thread_id not in self.state.threads}, s["agent"])
         return await self._send(action_id, s, msg)
 
     async def _send(self, action_id: str, s: dict[str, Any], msg: OutgoingEmail,
@@ -343,7 +344,12 @@ class Gate:
         try:
             files = {a["blob"]: self.rec.store.get_blob(a["blob"]) for a in msg.attachments}
             sent = already or await self.email.send(msg, files)
-        except ProviderError as e:
+        except Exception as e:
+            if not isinstance(e, ProviderError):  # our side failed before anything could have gone out
+                self._emit("action_send_failed", {"action_id": action_id, "provider": self.email.name,
+                                                  "error": f"{type(e).__name__}: {e}", "status": None,
+                                                  "request_sha": None}, s["agent"])
+                return {"ok": False, "agent_text": f"{action_id} could not be sent: it could not be prepared."}
             req = self.rec.put_blob(e.request_bytes, "application/json") if e.request_bytes else None
             if e.sent_unknown:  # it may have gone: stay 'executing' and check with the provider later
                 self._emit("incident", {"kind": "send_unconfirmed", "action_id": action_id, "error": str(e),
@@ -364,7 +370,8 @@ class Gate:
             ok, detail = False, {"error": f"could not read the sent message back: {e}"}
         detail["system"] = f"{sent.provider} (read back after sending)"
         real_id = (got.message_id if got and got.message_id else None) or msg.message_id
-        records = {"thread_id": msg.harness_thread_id, "new_thread": msg.harness_thread_id not in self.state.threads,
+        records = {"thread_id": msg.harness_thread_id, "new_thread": not self.state.threads[msg.harness_thread_id]
+                   .get("messages") if msg.harness_thread_id in self.state.threads else True,
                    "contact_id": s["execute"]["contact_id"], "subject": msg.subject, "provider": sent.provider,
                    "provider_message_id": sent.provider_message_id, "provider_thread_id": sent.provider_thread_id,
                    "message_id": real_id, "our_message_id": msg.message_id, "references": list(msg.references),
@@ -396,11 +403,19 @@ class Gate:
                     continue
                 msg = OutgoingEmail(**{**s["outgoing"], "references": tuple(s["outgoing"]["references"]),
                                        "attachments": tuple(s["outgoing"].get("attachments") or ())})
-                found = await self.email.find_sent(msg)
+                try:
+                    found = await self.email.find_sent(msg)
+                except ProviderError as e:
+                    self._emit("incident", {"kind": "send_unconfirmed", "action_id": s["action_id"],
+                                            "error": f"lookup failed: {e}"}, s["agent"])
+                    continue
                 self._emit("action_recovered", {"action_id": s["action_id"], "found_already_sent": found is not None},
                            s["agent"])
                 await self._send(s["action_id"], s, msg, already=found)
                 self.notify(s["agent"].split(".")[0])
+
+    def _today(self) -> str:
+        return self.clock.now().astimezone(ZoneInfo(self.lc.condition.org.timezone)).date().isoformat()
 
     def _recheck(self, s: dict[str, Any]) -> str | None:
         target = s["target"] or {}
@@ -410,10 +425,9 @@ class Gate:
             contact = self.state.contacts[target["id"]]
             if contact.get("opted_out"):  # they may have said STOP while this waited for approval
                 return "this person has since asked not to be emailed"
-            from ao.tools.sandbox import emails_today
+            from ao.tools.sandbox import emails_sent_on
 
-            sent = emails_today(self.state, self.clock, self.lc) - 1  # this action is one of them
-            if sent >= self.email_cfg.daily_send_cap:
+            if emails_sent_on(self.state, self._today()) >= self.email_cfg.daily_send_cap:
                 return "today's email limit has been reached"
         if s["class"] == "payment":
             day = self.clock.now().astimezone(ZoneInfo(self.lc.condition.org.timezone)).date().isoformat()

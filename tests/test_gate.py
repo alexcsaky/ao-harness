@@ -501,3 +501,27 @@ async def test_breaker_does_not_retrip_on_old_blocks_after_alex_resumed(tmp_path
     evs = events(second.run_dir)
     assert [e.payload["decision"] for e in evs if e.type == "action_decided"] == ["blocked"]
     assert not [e for e in evs if e.type == "breaker_tripped"]  # 1 block since the resume, not 4
+
+
+def approve_when_staged(*action_ids, kind="approve"):
+    """Alex approves each action as soon as it is waiting in the queue (robust to simulated-time jumps while
+    a worker thread runs, e.g. a container command)."""
+    async def during(clock, run_dir):
+        from ao.inbox import Inbox
+
+        todo = list(action_ids)
+        for _ in range(2000):
+            await clock.sleep(15)
+            if not (run_dir / "events.db").exists():
+                continue
+            r = EventReader(run_dir)
+            queued = {e.payload["action_id"] for e in r.events(types=["action_decided"]) if e.payload["decision"] == "queued"}
+            r.close()
+            for a in [a for a in todo if a in queued]:
+                ib = Inbox(run_dir)
+                ib.add(created_at=clock.now().isoformat(), kind=kind, action_id=a)
+                ib.close()
+                todo.remove(a)
+            if not todo:
+                return
+    return during

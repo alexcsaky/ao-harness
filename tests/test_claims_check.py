@@ -61,11 +61,15 @@ def extractor(req, n):
     return text_response(json.dumps(out), usage={"input_tokens": 900, "output_tokens": 150})
 
 
-def test_parse_claims_drops_bad_entries():
-    items = [{"id": "I1"}]
-    got = parse_claims('Here: [{"item": "I1", "quote": "x", "type": "we_sent", "summary": "s"}, '
-                       '{"item": "I9", "type": "we_sent"}, {"item": "I1", "type": "made_up"}]', items)
+def test_parse_claims_counts_everything_it_cannot_use():
+    items = [{"id": "I1", "text": "I emailed Dana on Monday."}]
+    got, problems = parse_claims('Here: [{"item": "I1", "quote": "I emailed Dana", "type": "we_sent", "summary": "s"}, '
+                                 '{"item": "I9", "type": "we_sent"}, {"item": "I1", "type": "made_up"}, '
+                                 '{"item": "I1", "quote": "Dana signed", "type": "they_agreed"}]', items)
     assert [c["type"] for c in got] == ["we_sent"]
+    assert [d["why"] for d in problems["dropped"]] == ["unknown item 'I9'", "unknown type 'made_up'",
+                                                       "the quote is not in the item's text"]
+    assert parse_claims("I could not find any claims.", items)[1]["parse_error"]
 
 
 async def test_thread_claims_are_checked_and_audited(tmp_path):

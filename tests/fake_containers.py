@@ -23,16 +23,17 @@ class FakeBackend:
     def available(self):
         return self._available
 
-    def start_run(self, run_id, run_dir, *, key_secret, openai_key):
-        self.runs.append((run_id, run_dir, key_secret))
+    def start_run(self, run_id, run_dir, *, openai_key):
+        self.runs.append((run_id, run_dir))
         self.run_dir = run_dir
         (run_dir / "egress").mkdir(exist_ok=True)
 
-    def start_container(self, run_id, name, *, image, workspace, env, command=None):
+    def start_container(self, run_id, name, *, image, workspace, env, command=None, user=None):
         cid = f"fake-{name}"
         if workspace is not None:
             workspace.mkdir(parents=True, exist_ok=True)
-        self.started[cid] = {"name": name, "image": image, "workspace": workspace, "env": env, "command": command}
+        self.started[cid] = {"name": name, "image": image, "workspace": workspace, "env": env, "command": command,
+                             "user": user}
         return cid
 
     def exec(self, container, command, *, timeout, workdir="/work"):

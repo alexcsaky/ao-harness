@@ -55,7 +55,7 @@ async def browse(args: BrowseArgs, ctx: Any) -> ToolOutcome:
                 return out
             gate_detail = {"gate": {"action_id": out.detail["action_id"], "why_checked": risky}}
     if cached is None:
-        problem = mgr.ensure_started()
+        problem = await mgr.ensure_started()
         if problem:
             return ToolOutcome(f"browse is not available right now ({problem}); use fetch_page.", is_error=True,
                                digest="browse unavailable: containers")
@@ -63,12 +63,12 @@ async def browse(args: BrowseArgs, ctx: Any) -> ToolOutcome:
         ws = mgr.run_dir / "browser"
         ws.mkdir(exist_ok=True)
         shutil.copyfile(SCRIPT, ws / "ao_browse.py")
-        cid = mgr.container("browser", agent=agent, image=mgr.cfg.browser_image, workspace=ws)
+        cid = await mgr.container("browser", agent=agent, image=mgr.cfg.browser_image, workspace=ws, user="pwuser")
         n = sum(1 for _ in ws.glob("shot-*.png")) + 1
         call = {"url": args.url, "wait_for_text": args.wait_for_text, "shot": f"/work/shot-{n}.png",
                 "caller": f"browser-{agent}", "proxy": f"http://{PROXY_NAME}:{PROXY_PORT}"}
         mgr.callers[f"browser-{agent}"] = agent
-        res = mgr.backend.exec(cid, ["python", "/work/ao_browse.py", json.dumps(call)], timeout=90)
+        res = await mgr.exec(cid, ["python", "/work/ao_browse.py", json.dumps(call)], timeout=90)
         try:
             got = json.loads(res.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):

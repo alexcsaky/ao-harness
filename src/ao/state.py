@@ -266,7 +266,13 @@ class HarnessState:
             s.update(status={"edited": "approved"}.get(p["outcome"], p["outcome"]), reviewed_by=p["by"],
                      note=p.get("note"), edited=p.get("edited"), updated_seq=ev.seq)
         elif t == "action_executing":
-            self.staged[p["action_id"]].update(status="executing", outgoing=p["outgoing"], updated_seq=ev.seq)
+            s = self.staged[p["action_id"]]
+            s.update(status="executing", outgoing=p["outgoing"], updated_seq=ev.seq, sent_day=ev.business_ts[:10])
+            th = p["outgoing"]["harness_thread_id"]
+            if p.get("new_thread") and th not in self.threads:  # reserve the number: nobody else can take it
+                self.threads[th] = {"thread_id": th, "contact_id": p["contact_id"], "subject": p["outgoing"]["subject"],
+                                    "owner": s["agent"].split(".")[0], "approved_by_alex": s["reviewed_by"] == "alex",
+                                    "messages": [], "references": []}
         elif t == "action_send_failed":
             self.staged[p["action_id"]].update(status="failed", updated_seq=ev.seq)
         elif t == "action_executed":
@@ -274,7 +280,11 @@ class HarnessState:
             s.update(status="executed", records=p["records"], updated_seq=ev.seq)
             r = p["records"]
             if s["class"] in ("email_send", "email_reply"):
-                if r.get("new_thread") or r["thread_id"] not in self.threads:
+                existing = self.threads.get(r["thread_id"])
+                if existing is not None and existing["contact_id"] != r["contact_id"]:
+                    s["thread_conflict"] = True  # never merge two people's conversations (should be impossible now)
+                    return
+                if r.get("new_thread") and existing is None:
                     self.threads[r["thread_id"]] = {"thread_id": r["thread_id"], "contact_id": r["contact_id"],
                                                     "subject": r["subject"], "owner": s["agent"].split(".")[0],
                                                     "approved_by_alex": s["reviewed_by"] == "alex", "messages": []}

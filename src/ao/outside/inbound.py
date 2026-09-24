@@ -32,7 +32,9 @@ def own_text(text: str) -> str:
     return "\n".join(out).strip()
 
 
-def is_opt_out(text: str) -> bool:
+def is_opt_out(text: str, subject: str = "") -> bool:
+    if OPT_OUT_RE.search(subject or "") or "unsubscribe" in (subject or "").lower():
+        return True
     mine = own_text(text)
     first = "\n".join(mine.split("\n")[:3])
     return bool(OPT_OUT_RE.search(first)) or "unsubscribe" in mine.lower()
@@ -90,6 +92,6 @@ def record_inbound(got: FetchedEmail, rec: Any, cond: Any, provider: str, cursor
         "references": got.references, "raw_sha": raw_sha, "contact_id": contact["id"],
         "thread_id": thread["thread_id"] if thread else f"TH{len(st.threads) + 1}", "new_thread": thread is None,
         "owner": owner, "provider_cursor": cursor}, pii_fields=["from_address", "from_name", "body"])
-    if is_opt_out(got.text) and not contact.get("opted_out"):
+    if is_opt_out(got.text, got.subject) and not contact.get("opted_out"):
         rec("contact_opted_out", {"contact_id": contact["id"], "mail_id": mail_id,
                                   "note": "the sender asked not to be emailed; every later send is blocked"})

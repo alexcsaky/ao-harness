@@ -34,8 +34,10 @@ class CodexArgs(BaseModel):
 
 
 def codex_command(task: str, model: str) -> list[str]:
+    # The commands Codex runs must not see the proxy settings (which carry this container's secret).
+    policy = 'shell_environment_policy.exclude=["*PROXY*","*proxy*","CODEX_API_KEY","OPENAI_API_KEY"]'
     return ["codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-            "--skip-git-repo-check", "--sandbox", "workspace-write", "-m", model, task]
+            "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", policy, "-m", model, task]
 
 
 def summarise_trace(stdout: str) -> dict[str, Any]:
@@ -69,7 +71,7 @@ async def job_codex(args: CodexArgs, ctx: Any) -> ToolOutcome:
     if err:
         return err
     mgr = ctx.containers
-    problem = mgr.ensure_started()
+    problem = await mgr.ensure_started()
     if problem:
         return ToolOutcome(f"Codex cannot run right now ({problem}).", is_error=True, digest="codex: containers unavailable")
     rates = model_rates(ctx.cfg.price_table, "openai", codex.model)
@@ -81,15 +83,23 @@ async def job_codex(args: CodexArgs, ctx: Any) -> ToolOutcome:
         ctx.on_budget_exceeded(e)
         return ToolOutcome("Codex refused: budget cap reached.", is_error=True, digest="codex refused: budget")
     restore_workspace(ctx, job)
-    n = sum(1 for s in mgr.containers if s.startswith(f"{args.job_id}-codex-")) + 1
+    n = sum(1 for e in ctx.own_events(["container_started"])
+            if e.payload["name"].startswith(f"{args.job_id}-codex-")) + 1
     name = f"{args.job_id}-codex-{n}"
-    cid = mgr.container(name, agent=job["owner"], image=mgr.cfg.codex_image, workspace=workspace_of(ctx, args.job_id),
-                        codex=True)
     before = dict(job.get("files") or {})
     t0 = time.monotonic()
-    out = mgr.backend.exec(cid, codex_command(args.task, codex.model), timeout=codex.timeout_seconds)
+    out = None
+    try:
+        cid = await mgr.container(name, agent=job["owner"], image=mgr.cfg.codex_image,
+                                  workspace=workspace_of(ctx, args.job_id),
+                                  codex={"max_usd": codex.max_usd, "rates": {k: rates[k] for k in ("input", "cache_read",
+                                                                                                    "output")}})
+        out = await mgr.exec(cid, codex_command(args.task, codex.model), timeout=codex.timeout_seconds)
+    finally:
+        await mgr.remove(name)  # revokes this container's proxy secret too
+        if out is None:  # it failed before any result: money may have been spent, so keep the whole reservation
+            ctx.budget.settle(res_budget, codex.max_usd, detail={"source": "no result; full reservation kept"})
     took = round(time.monotonic() - t0, 1)
-    mgr.backend.remove(cid)
     summary = summarise_trace(out.stdout)
     # Codex reports totals over many model calls. Counting reasoning tokens as output on top of output_tokens may
     # count them twice; that errs high, which is the safe side for the caps. The long-context surcharge is not
@@ -99,16 +109,25 @@ async def job_codex(args: CodexArgs, ctx: Any) -> ToolOutcome:
                                 {"input_tokens": u["input_tokens"],
                                  "input_tokens_details": {"cached_tokens": u["cached_input_tokens"]},
                                  "output_tokens": u["output_tokens"] + u["reasoning_output_tokens"]})
-    ctx.budget.settle(res_budget, cost["usd"], detail={"source": "codex turn.completed usage", **summary["usage"]})
+    mgr.ingest_egress()
+    metered = mgr.metered_usd(f"codex-{name}")
+    reported = cost["usd"] if (u["input_tokens"] or u["output_tokens"]) else 0.0
+    # The larger of what Codex reported and what the proxy metered. With neither (a timeout or crash before any
+    # usage arrived), the whole reservation: money may still have been spent.
+    spent = max(reported, metered) if (reported or metered) else codex.max_usd
+    ctx.budget.settle(res_budget, spent, detail={"source": "max(codex usage, proxy metering)", "codex_reported": reported,
+                                                 "proxy_metered": metered, **summary["usage"]})
+    cost = {**cost, "usd": spent}
     trace_sha = ctx.put_blob(out.stdout.encode("utf-8"), "application/x-ndjson")
     after = record_workspace(ctx, args.job_id, f"codex {name}")
     changed = sorted(p for p in after if before.get(p, {}).get("sha256") != after[p]["sha256"])
     removed = sorted(set(before) - set(after))
     status = ("timed out" if out.timed_out else "failed: " + summary["failed"] if summary["failed"]
               else f"exit code {out.exit_code}")
-    text = (f"Codex finished ({status}, {took}s, ${cost['usd']:.4f}). Files changed: {', '.join(changed) or 'none'}"
-            + (f"; removed: {', '.join(removed)}" if removed else "") + ".\n"
-            + fence(summary["final"] or "(Codex gave no final message)", source=f"Codex output for job {args.job_id}"))
+    names = f"changed: {', '.join(changed) or 'none'}" + (f"; removed: {', '.join(removed)}" if removed else "")
+    text = (f"Codex finished ({status}, {took}s, ${cost['usd']:.4f}).\n"
+            + fence(f"Files {names}\n\n" + (summary["final"] or "(Codex gave no final message)"),
+                    source=f"Codex output for job {args.job_id}"))
     return ToolOutcome(text, is_error=bool(out.timed_out or summary["failed"] or out.exit_code),
                        provider="codex", cost_usd=cost["usd"],
                        raw_blobs={"trace": trace_sha, "stderr": ctx.put_blob(out.stderr.encode(), "text/plain")},

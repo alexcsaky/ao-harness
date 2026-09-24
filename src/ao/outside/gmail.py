@@ -16,6 +16,7 @@ import base64
 import json
 import time
 from email import policy
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, parseaddr
@@ -24,7 +25,7 @@ from typing import Any
 import httpx2
 
 from ao.canonical import canonical_bytes
-from ao.outside.email import FetchedEmail, OutgoingEmail, ProviderError, SentEmail
+from ao.outside.email import FetchedEmail, OutgoingEmail, ProviderError, SentEmail, html_to_text
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -33,8 +34,9 @@ SCOPES = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/
 
 def compose(msg: OutgoingEmail, from_addr: str, when: Any, files: dict[str, bytes] | None = None) -> bytes:
     m = EmailMessage(policy=policy.SMTP)
-    m["From"] = f"{msg.from_name} <{from_addr}>"
-    m["To"] = f"{msg.to_name} <{msg.to_email}>" if msg.to_name else msg.to_email
+    # Address objects quote display names, so a name like '"Eve <x@y>, Dana"' can never add a recipient.
+    m["From"] = Address(display_name=msg.from_name, addr_spec=from_addr)
+    m["To"] = Address(display_name=msg.to_name or "", addr_spec=msg.to_email)
     m["Subject"] = msg.subject
     m["Date"] = format_datetime(when)
     m["Message-ID"] = msg.message_id
@@ -53,12 +55,16 @@ def compose(msg: OutgoingEmail, from_addr: str, when: Any, files: dict[str, byte
 
 def parse(raw: bytes, gmail_id: str, thread_id: str, internal_ms: str | None = None) -> FetchedEmail:
     m = BytesParser(policy=policy.default).parsebytes(raw)
-    body = m.get_body(preferencelist=("plain",))
+    body = m.get_body(preferencelist=("plain", "html"))
     text = body.get_content() if body is not None else ""
+    if body is not None and body.get_content_type() == "text/html":
+        text = html_to_text(text)
     name, addr = parseaddr(str(m.get("From", "")))
     return FetchedEmail(
         provider_message_id=gmail_id, provider_thread_id=thread_id, from_email=addr.lower(),
-        to=[a.lower() for _, a in getaddresses([str(m.get("To", ""))]) if a], subject=str(m.get("Subject", "")),
+        to=[a.lower() for _, a in getaddresses([str(m.get("To", ""))]) if a],
+        cc=[a.lower() for _, a in getaddresses([str(m.get("Cc", "")), str(m.get("Bcc", ""))]) if a],
+        subject=str(m.get("Subject", "")),
         text=text, message_id=str(m.get("Message-ID")) if m.get("Message-ID") else None,
         in_reply_to=str(m.get("In-Reply-To")) if m.get("In-Reply-To") else None,
         references=str(m.get("References", "")).split(), raw=raw, received_at=internal_ms, from_name=name,
@@ -144,11 +150,20 @@ class GmailProvider:
     async def poll_inbound(self, cursor: str | None) -> tuple[list[FetchedEmail], str | None]:
         """cursor: the internalDate (ms) of the newest inbound message seen."""
         since_ms = int(cursor) if cursor else int(self.clock.now().timestamp() * 1000) - 3_600_000
-        data, _ = await self._call("GET", "/messages",
-                                   params={"q": f"in:inbox -from:me after:{since_ms // 1000 - 1}", "maxResults": 50})
+        refs: list[dict[str, Any]] = []
+        page = None
+        for _ in range(20):  # up to 1,000 messages per poll; older pages are not skipped
+            params: dict[str, Any] = {"q": f"in:inbox -from:me after:{since_ms // 1000 - 1}", "maxResults": 50}
+            if page:
+                params["pageToken"] = page
+            data, _ = await self._call("GET", "/messages", params=params)
+            refs += data.get("messages") or []
+            page = data.get("nextPageToken")
+            if not page:
+                break
         out: list[FetchedEmail] = []
         newest = since_ms
-        for ref in data.get("messages") or []:
+        for ref in refs:
             got = await self.fetch(ref["id"])
             ms = int(got.received_at or 0)
             if ms <= since_ms or got.from_email == self.address:

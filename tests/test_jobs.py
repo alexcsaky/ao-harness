@@ -14,7 +14,7 @@ from ao.tools.jobs import safe_path
 from tests.fake_agentmail import FakeAgentMail
 from tests.fake_containers import FakeBackend
 from tests.fakes import REPO, WED_10_PT, team_run
-from tests.test_gate import COND, alex_does, cond_with, events, idle, script
+from tests.test_gate import COND, alex_does, approve_when_staged, cond_with, events, idle, script
 
 JOB_TOOLS = ["start_job", "job_write_file", "job_read_file", "job_list_files", "job_exec", "job_deliver"]
 
@@ -47,9 +47,8 @@ async def test_job_from_start_to_emailed_deliverable(tmp_path):
     fb, fake = FakeBackend(), FakeAgentMail()
     lc = job_condition(email={"provider": "agentmail", "inbox": "operon@agentmail.to",
                               "api_base": "https://api.agentmail.test/v0"})
-    res, _, _ = await team_run(tmp_path, {"livia": script(*steps), "marcus": idle}, minutes=5, lc=lc,
-                               container_backend=fb, agentmail=fake,
-                               during=alex_does((1, "approve", {"action_id": "A1"})))
+    res, _, _ = await team_run(tmp_path, {"livia": script(*steps), "marcus": idle}, minutes=60, lc=lc,
+                               container_backend=fb, agentmail=fake, during=approve_when_staged("A1"))
     evs = events(res.run_dir)
     tc = {e.payload["tool_use_id"]: e.payload for e in evs if e.type == "tool_call"}
     assert "exit code 0" in tc["j2"]["content"] and "rows: 1" in tc["j2"]["content"]

@@ -77,3 +77,41 @@ async def test_codex_refused_over_budget(tmp_path):
                                container_backend=fb)
     tc = next(e.payload for e in events(res.run_dir) if e.type == "tool_call" and e.payload["name"] == "job_codex")
     assert tc["is_error"] and "budget cap" in tc["content"] and not any(c[1][:2] == ["codex", "exec"] for c in fb.execs)
+
+
+class TimeoutBackend(CodexBackend):
+    def exec(self, container, command, *, timeout, workdir="/work"):
+        if command[:2] == ["codex", "exec"]:
+            return ExecResult(None, '{"type":"thread.started"}\n', "", timed_out=True)
+        return super().exec(container, command, timeout=timeout, workdir=workdir)
+
+
+class CrashBackend(CodexBackend):
+    def exec(self, container, command, *, timeout, workdir="/work"):
+        if command[:2] == ["codex", "exec"]:
+            raise RuntimeError("docker went away")
+        return super().exec(container, command, timeout=timeout, workdir=workdir)
+
+
+async def test_codex_without_usage_keeps_the_whole_reservation(tmp_path):
+    steps = [tool_response("start_job", {"title": "Parser"}, "j0"),
+             tool_response("job_codex", {"job_id": "J1", "task": "Write parse.py that parses the forms."}, "c0")]
+    res, _, _ = await team_run(tmp_path, {"livia": script(*steps), "marcus": idle}, minutes=30,
+                               lc=codex_condition(max_usd=0.75), container_backend=TimeoutBackend())
+    settle = next(e.payload for e in events(res.run_dir) if e.type == "budget_settle"
+                  and e.payload["kind"].startswith("tool:codex"))
+    assert settle["usd"] == 0.75
+
+
+async def test_codex_crash_still_removes_the_container_and_revokes_its_secret(tmp_path):
+    fb = CrashBackend()
+    steps = [tool_response("start_job", {"title": "Parser"}, "j0"),
+             tool_response("job_codex", {"job_id": "J1", "task": "Write parse.py that parses the forms."}, "c0")]
+    res, _, _ = await team_run(tmp_path, {"livia": script(*steps), "marcus": idle}, minutes=30,
+                               lc=codex_condition(max_usd=0.5), container_backend=fb)
+    assert fb.removed and json.loads((res.run_dir / "proxy-secrets" / "callers.json").read_text()) == {}
+    evs = events(res.run_dir)
+    settle = next(e.payload for e in evs if e.type == "budget_settle" and e.payload["kind"].startswith("tool:codex"))
+    assert settle["usd"] == 0.5
+    tc = next(e.payload for e in evs if e.type == "tool_call" and e.payload["name"] == "job_codex")
+    assert tc["is_error"]

@@ -121,7 +121,7 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - [x] 10. Claim extraction (Haiku) and checking; ao claims; ao audit --m3 (8237242)
 - [x] 11. UI: email threads, claims (verdicts), client jobs (11ac453)
 - [x] 12. operon_m3.yaml + role notes orgs/operon/roles/m3 (drafts for Alex) (b125e84)
-- [ ] 13. Subagent review of the M3 diff
+- [x] 13. Subagent review of the M3 diff: 3 blockers, 6 major, 3 minor; all fixed (plus a symlink escape the background security review found). Regression tests in tests/test_m3_review_fixes.py, test_containers.py, test_codex.py, test_jobs.py
 - [ ] 14. Live steps (each asked first): AgentMail smoke, Gmail smoke, docker-check, acceptance run with the friendly contact
 
 ## M3 notes
@@ -130,6 +130,34 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - The browser runs our script inside its container (the host cannot reach a port on an internal-only network), instead of connecting to a browser server as the plan first said.
 - Codex usage is summed over its model calls; reasoning tokens are counted as output on top (errs high for the caps).
 - Claim verdicts are the one UI write that does not go through the inbox: they annotate the derived claims file, usually after a run has finished.
+
+## M3 review fixes (24 Sep)
+- Gmail: recipients built with email.headerregistry.Address (a display name can't add a recipient); read-back
+  now requires exactly the approved recipient, no Cc/Bcc.
+- The control loop (kill switch, pauses, approvals, expiry, recovery) catches and logs each step's errors;
+  subjects must be one line; a local error while sending marks the send failed.
+- Proxy: callers are read from mitmproxy's proxyauth metadata; each Codex container gets its own secret
+  (runs/<id>/proxy-secrets/callers.json, mounted into the proxy only, revoked when the container is removed);
+  the key is injected only on OpenAI model endpoints; the proxy meters each Codex caller's tokens and refuses
+  its calls (402) once it reaches max_usd. Codex's commands don't see the proxy variables
+  (shell_environment_policy; syntax to confirm live).
+- Codex spend settles at max(Codex-reported, proxy-metered), or the whole reservation if neither arrived;
+  the container is removed (and its secret revoked) even if the run fails.
+- Docker calls run in a worker thread; the Docker client timeout is 3600 s.
+- Thread numbers are reserved when sending starts; two people's threads are never merged.
+- The daily email cap counts emails by the day they went out (and, when staging, everything still waiting).
+- Claims: every item after the thread starts (and the emails sent to the person) is considered; unusable
+  extractor output (not JSON, unknown ids/types, quotes not in the text, cut off) makes the audit fail;
+  'other' claims go to Alex. Verdicts stay in the derived claims file (runs are usually finished, so the
+  inbox is closed) and are also appended to claims-verdicts.jsonl. This is a deliberate deviation from the plan's
+  "through the inbox as principal events"; the brief puts annotations in separate derived layers.
+- Replies use the thread's subject ("Re: ..."); STOP in a subject counts; HTML-only mail is read as text;
+  Gmail polling reads every page.
+- Fencing: job file names and Codex's changed-file list are fenced. The browser runs as pwuser (no custom
+  seccomp profile yet), closes popups, and allows only our navigation and its redirects. Containers get the
+  proxy's public certificate only, never its private key.
+- Unverified until the live steps: mitmproxy's proxyauth metadata in this version, Codex honouring
+  SSL_CERT_FILE for the proxy CA, and Codex's shell_environment_policy syntax.
 
 ## What Alex needs to do for the M3 live steps
 - AgentMail: account + API key in .env (AGENTMAIL_API_KEY), then `uv run ao email-setup agentmail`, and put the inbox address in operon_m3.yaml.

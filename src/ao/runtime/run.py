@@ -336,20 +336,32 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             inbox.add(created_at=it["created_at"], kind=it["kind"], text=it["text"], to_agent=it["to_agent"],
                       question_id=it["question_id"], action_id=it.get("action_id"), data=it.get("data"))
 
+        async def guarded(step: str, fn: Callable[[], Any]) -> None:
+            """One failing step must never stop the loop that carries the kill switch, pauses and approvals."""
+            try:
+                out = fn()
+                if asyncio.iscoroutine(out):
+                    await out
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                rec("incident", {"kind": "control_loop_error", "step": step, "error": f"{type(e).__name__}: {e}",
+                                 "note": "the step is retried on the next poll; controls keep working"})
+
         async def poll_inbox() -> None:
             last_recover = None
             while True:
                 if hooks.gate is not None and (last_recover is None
                                                or (clock.now() - last_recover).total_seconds() >= RECOVER_SECONDS):
                     last_recover = clock.now()
-                    await hooks.gate.recover_executing()  # unconfirmed sends: at start, then every minute
+                    await guarded("recover", hooks.gate.recover_executing)  # unconfirmed sends: at start, then every minute
                 if hooks.gate is not None:
-                    hooks.gate.sweep_expired()  # before approvals: a late approval must not beat the timeout
-                await process_inbox(inbox, lc, rec, hooks, clock)
+                    await guarded("expiry", hooks.gate.sweep_expired)  # before approvals: a late one must not beat the timeout
+                await guarded("inbox", lambda: process_inbox(inbox, lc, rec, hooks, clock))
                 if hooks.gate is not None:
-                    await hooks.gate.run_deferred()
+                    await guarded("deferred", hooks.gate.run_deferred)
                 if hooks.containers is not None and hooks.containers.started:
-                    hooks.containers.ingest_egress()
+                    await guarded("egress", hooks.containers.ingest_egress)
                 await clock.sleep(INBOX_POLL_SECONDS)
 
         poller = asyncio.ensure_future(poll_inbox())

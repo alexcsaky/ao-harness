@@ -22,7 +22,7 @@ ALLOWED = ("GET", "HEAD")
 
 def main() -> None:
     a = json.loads(sys.argv[1])
-    log, state = [], {"navigated": False}
+    log, state = [], {"navigated": False, "started": False}
     out = {"url": a["url"], "final_url": None, "status": None, "title": "", "text": "", "requests": log,
            "error": None}
     with sync_playwright() as p:
@@ -40,10 +40,19 @@ def main() -> None:
                 entry["blocked"] = "method"
                 log.append(entry)
                 return r.abort()
-            if main_nav and state["navigated"]:
-                entry["blocked"] = "navigation not started by the harness"
+            if req.is_navigation_request() and req.frame.parent_frame is None and req.frame.page != page:
+                entry["blocked"] = "popup"
                 log.append(entry)
                 return r.abort()
+            if main_nav:
+                # Only our one navigation, and the server redirects that answer it. Anything else (a script
+                # sending the page elsewhere, before or after it loads) is refused.
+                ours = not state["started"] or (req.redirected_from is not None and not state["navigated"])
+                state["started"] = True
+                if not ours:
+                    entry["blocked"] = "navigation not started by the harness"
+                    log.append(entry)
+                    return r.abort()
             log.append(entry)
             return r.continue_()
 
@@ -51,6 +60,9 @@ def main() -> None:
         ctx.route_web_socket("**/*", lambda ws: (log.append({"method": "WEBSOCKET", "url": ws.url[:500],
                                                                "blocked": "websocket"}), ws.close()))
         page = ctx.new_page()
+        # Popups and new windows are closed at once (they would be navigations we did not start).
+        ctx.on("page", lambda popup: (log.append({"method": "POPUP", "url": popup.url[:500], "blocked": "popup"}),
+                                      popup.close()))
         page.on("download", lambda d: (log.append({"method": "DOWNLOAD", "url": d.url[:500], "blocked": "download"}),
                                        d.cancel()))
         try:
