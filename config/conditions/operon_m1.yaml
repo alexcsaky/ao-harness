@@ -122,6 +122,7 @@ runtime:
   show_business_time: true
   show_budget: false
   system_cache_ttl: 1h
+  message_body_style: quoted
   wake_context_budget_tokens: 40000
   wrap_up_steps: 3
   consolidate_every_tool_calls: 40

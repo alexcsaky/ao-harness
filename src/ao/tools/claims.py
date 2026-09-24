@@ -54,8 +54,8 @@ def sweep_expired(state: Any, now: datetime, emit: Any) -> list[str]:
 
 def render_claim(c: dict[str, Any], names: dict[str, str]) -> str:
     exp = datetime.fromisoformat(c["expires_at"]).strftime("%a %d %b %H:%M UTC")
-    return (f"- {c['claim_id']} [{c['kind']}] {c['key']} (owner {names.get(c['owner'], c['owner'])}, "
-            f"expires {exp}): {c['scope']}")
+    key, scope = " ".join(c["key"].split()), " ".join(c["scope"].split())  # one line: no forged headers
+    return f"- {c['claim_id']} [{c['kind']}] {key} (owner {names.get(c['owner'], c['owner'])}, expires {exp}): {scope}"
 
 
 class ClaimArgs(BaseModel):

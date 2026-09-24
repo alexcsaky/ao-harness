@@ -58,6 +58,19 @@ def _short_ts(business_ts: str) -> str:
     return datetime.fromisoformat(business_ts).strftime("%a %d %b %H:%M")
 
 
+def _body(text: str, rt: Any) -> str:
+    """A message body as shown to agents. 'quoted' prefixes every line so that nothing inside a
+    message can look like a harness-written header (e.g. a forged post from the principal)."""
+    if rt.message_body_style == "quoted":
+        return "\n".join("> " + line for line in text.split("\n"))
+    return text
+
+
+def _line(s: str | None) -> str:
+    """Agent-written short fields (titles, keys, questions) shown on one line only."""
+    return " ".join((s or "").split())
+
+
 def _clip(s: str, n: int) -> str:
     s = s.replace("\n", " ")
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -80,7 +93,7 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         for m in msgs:
             who = names.get(m.sender, m.sender)
             tag = " (you)" if m.sender == agent_id else (" (principal)" if m.sender_kind == "principal" else "")
-            parts.append(f"[{_short_ts(m.business_ts)}] {who}{tag} (event {m.event_id}):\n{m.text}")
+            parts.append(f"[{_short_ts(m.business_ts)}] {who}{tag} (event {m.event_id}):\n{_body(m.text, rt)}")
     else:
         parts.append("(no messages yet)")
 
@@ -90,7 +103,7 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         for m in dms:
             frm = "You" if m.sender == agent_id else names.get(m.sender, m.sender)
             to = "you" if m.to == agent_id else names.get(m.to, m.to)
-            parts.append(f"[{_short_ts(m.business_ts)}] {frm} -> {to} (event {m.event_id}):\n{m.text}")
+            parts.append(f"[{_short_ts(m.business_ts)}] {frm} -> {to} (event {m.event_id}):\n{_body(m.text, rt)}")
         if not dms:
             parts.append("(none yet)")
         msgs = sorted(msgs + dms, key=lambda m: m.seq)
@@ -105,18 +118,19 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
     if state.worklog or {"log_work", "search_work_log"} & tools:
         entries = sorted(state.worklog.values(), key=lambda e: int(e["entry_id"][1:]))[-10:]
         parts += ["", "# Shared work log (latest 10; search_work_log for more)"]
-        parts += [f"- {e['entry_id']} [{e['status']}] {e['title']} ({names.get(e['author'], e['author'])})"
+        parts += [f"- {e['entry_id']} [{e['status']}] {_line(e['title'])} ({names.get(e['author'], e['author'])})"
                   for e in entries] or ["(empty)"]
     if state.toolkit or {"add_toolkit_item", "search_toolkit"} & tools:
         items = sorted(state.toolkit.values(), key=lambda t: int(t["item_id"][1:]))[-10:]
         parts += ["", "# Toolkit (latest 10; search_toolkit for more)"]
-        parts += [f"- {t['item_id']} {t['name']}" + (f" ({t['file']})" if t["file"] else "") for t in items]             or ["(empty)"]
+        parts += [f"- {t['item_id']} {_line(t['name'])}" + (f" ({t['file']})" if t["file"] else "")
+                  for t in items] or ["(empty)"]
 
     asked = [q for q in state.questions.values() if q["agent"] == agent_id]
     if asked or "ask_alex" in tools:
         open_q = sorted((q for q in asked if q["status"] == "open"), key=lambda q: int(q["question_id"][1:]))
         parts += ["", "# Your open questions to Alex (answers arrive as direct messages)"]
-        parts += [f"- {q['question_id']} (asked {_short_ts(q['business_ts'])}): {q['question']}" for q in open_q] \
+        parts += [f"- {q['question_id']} (asked {_short_ts(q['business_ts'])}): {_line(q['question'])}" for q in open_q] \
             or ["(none)"]
 
     mine = [s for s in state.subagents.values() if s["parent"] == agent_id and s["verdict"] is None]
@@ -124,12 +138,12 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         parts += ["", "# Your subagents (results need your review_subagent verdict before you rely on them)"]
         for s in sorted(mine, key=lambda s: int(s["subagent_id"].rsplit("sub", 1)[1])):
             if s["status"] == "running":
-                parts.append(f"- {s['subagent_id']} (running): {s['task']}")
+                parts.append(f"- {s['subagent_id']} (running): {_line(s['task'])}")
             else:
                 # Subagent output is built from outside material and may quote it, so it stays fenced.
                 result = fence(s["result_text"] or "(no result text)",
                                source=f"subagent {s['subagent_id']} output, unreviewed")
-                parts.append(f"- {s['subagent_id']} ({s['status']}, ${s['cost_usd']:.2f}): {s['task']}\n{result}")
+                parts.append(f"- {s['subagent_id']} ({s['status']}, ${s['cost_usd']:.2f}): {_line(s['task'])}\n{result}")
         if not mine:
             parts.append("(none)")
 

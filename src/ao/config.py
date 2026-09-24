@@ -181,6 +181,9 @@ class RuntimePolicy(Strict):
     show_business_time: bool
     show_budget: bool
     system_cache_ttl: Literal["5m", "1h"]
+    # 'quoted' prefixes every line of a message body with "> " so one agent cannot forge another
+    # message header (e.g. a fake post from Alex). 'raw' is the M0 rendering, kept for old runs.
+    message_body_style: Literal["raw", "quoted"] = "raw"
     # Explicit, logged consolidation instead of silent truncation (all off by default).
     wake_context_budget_tokens: int | None = Field(default=None, gt=0)
     wrap_up_steps: int = Field(default=3, ge=0)
