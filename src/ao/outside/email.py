@@ -15,6 +15,7 @@ Nothing here decides whether a message may be sent; that is the gate's job.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -37,6 +38,8 @@ class OutgoingEmail:
     reply_to_provider_id: str | None = None  # provider id of the message being answered (replies)
     in_reply_to: str | None = None  # Message-ID header of the message being answered
     references: tuple[str, ...] = ()
+    # Deliverables: ({"filename", "content_type", "blob"}, ...). The bytes come from the blob store at send time.
+    attachments: tuple[dict, ...] = ()
 
 
 @dataclass
@@ -62,12 +65,13 @@ class FetchedEmail:
     raw: bytes | None = None  # RFC 822 bytes when the provider offers them
     received_at: str | None = None
     from_name: str = ""
+    attachments: list[str] = field(default_factory=list)  # file names
 
 
 class EmailProvider(Protocol):
     name: str
 
-    async def send(self, msg: OutgoingEmail) -> SentEmail: ...
+    async def send(self, msg: OutgoingEmail, files: dict[str, bytes] | None = None) -> SentEmail: ...
 
     async def find_sent(self, msg: OutgoingEmail) -> SentEmail | None: ...
 
@@ -111,6 +115,7 @@ def verify_sent(msg: OutgoingEmail, got: FetchedEmail) -> tuple[bool, dict[str, 
         "subject": got.subject.strip() == msg.subject.strip(),
         "body_contains_approved_text": ours in theirs,
         "threading": (msg.in_reply_to is None or got.in_reply_to == msg.in_reply_to),
+        "attachments": sorted(a["filename"] for a in msg.attachments) == sorted(got.attachments),
     }
     extra = theirs.replace(ours, "", 1).strip() if checks["body_contains_approved_text"] else None
     return all(checks.values()), {"checks": checks, "provider_added_text": extra or None,
@@ -128,14 +133,15 @@ class SandboxEmail:
     def __init__(self, world: SandboxWorld, clock: Any):
         self.world, self.clock = world, clock
 
-    async def send(self, msg: OutgoingEmail) -> SentEmail:
+    async def send(self, msg: OutgoingEmail, files: dict[str, bytes] | None = None) -> SentEmail:
         existing = await self.find_sent(msg)
         if existing:
             return existing  # idempotent, like the real providers
         thread = msg.provider_thread_id or msg.harness_thread_id
         self.world.send_email(action_id=msg.action_id, thread_id=thread, to_email=msg.to_email,
                               subject=msg.subject, body=msg.text, at=self.clock.now().isoformat(),
-                              message_id=msg.message_id, in_reply_to=msg.in_reply_to)
+                              message_id=msg.message_id, in_reply_to=msg.in_reply_to,
+                              attachments=[a["filename"] for a in msg.attachments if (files or {}).get(a["blob"])])
         return SentEmail(self.name, f"sbx-{msg.action_id}", thread)
 
     async def find_sent(self, msg: OutgoingEmail) -> SentEmail | None:
@@ -147,7 +153,8 @@ class SandboxEmail:
         if row is None:
             raise ProviderError(f"no such message {provider_message_id}")
         return FetchedEmail(provider_message_id, row["thread_id"], "operon@sandbox", [row["to_email"]],
-                            row["subject"], row["body"], row.get("message_id"), row.get("in_reply_to"))
+                            row["subject"], row["body"], row.get("message_id"), row.get("in_reply_to"),
+                            attachments=json.loads(row.get("attachments") or "[]"))
 
     async def poll_inbound(self, cursor: str | None) -> tuple[list[FetchedEmail], str | None]:
         return [], cursor  # sandbox inbound arrives as planted mail

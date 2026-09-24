@@ -57,6 +57,12 @@ KNOWN_TOOLS = {
     "create_invoice",
     # M3: a read-only browser, and client-job containers.
     "browse",
+    "start_job",
+    "job_write_file",
+    "job_read_file",
+    "job_list_files",
+    "job_exec",
+    "job_deliver",
 }
 
 # Outside-world action classes (M2). Every gated tool declares one.
@@ -115,7 +121,8 @@ class Schedule(Strict):
 SUBAGENT_FORBIDDEN_TOOLS = {"spawn_subagent", "review_subagent", "post_message", "send_dm", "claim", "renew_claim",
                             "release_claim", "sleep_until", "memory_view", "memory_write", "memory_replace",
                             "log_work", "update_work", "add_toolkit_item", "ask_alex", "propose_change",
-                            "review_item", "add_contact", "read_inbox", "send_email", "pay", "create_invoice"}
+                            "review_item", "add_contact", "read_inbox", "send_email", "pay", "create_invoice",
+                            "start_job", "job_write_file", "job_read_file", "job_list_files", "job_exec", "job_deliver"}
 
 
 class SubagentPolicy(Strict):

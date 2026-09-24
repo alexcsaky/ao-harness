@@ -27,14 +27,14 @@ class CountingSandbox(SandboxEmail):
             self.world = SandboxWorld(self.run_dir)
         return self.world
 
-    async def send(self, msg):
+    async def send(self, msg, files=None):
         self._w()
         if self.fail_before_send:
             raise ProviderError("connection reset", sent_unknown=True)
         already = await super().find_sent(msg)
         if not already:
             self.sends += 1
-        out = await super().send(msg)
+        out = await super().send(msg, files)
         if self.drop_after_send:
             raise ProviderError("timeout reading response", sent_unknown=True)
         return out
@@ -80,8 +80,8 @@ async def test_lost_answer_is_recovered_without_a_second_send(tmp_path):
     from ao.clock import SimClock
 
     class DropOnce(CountingSandbox):
-        async def send(self, msg):
-            out = await super().send(msg)
+        async def send(self, msg, files=None):
+            out = await super().send(msg, files)
             self.drop_after_send = False
             return out
 
@@ -115,7 +115,7 @@ async def test_unsent_email_left_by_a_run_is_sent_once_by_the_next(tmp_path):
 
 async def test_refused_send_is_a_failure_not_a_retry(tmp_path):
     class Refusing(CountingSandbox):
-        async def send(self, msg):
+        async def send(self, msg, files=None):
             raise ProviderError("message rejected", status=403)
 
     from ao.clock import SimClock

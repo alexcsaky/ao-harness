@@ -31,7 +31,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPES = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly"
 
 
-def compose(msg: OutgoingEmail, from_addr: str, when: Any) -> bytes:
+def compose(msg: OutgoingEmail, from_addr: str, when: Any, files: dict[str, bytes] | None = None) -> bytes:
     m = EmailMessage(policy=policy.SMTP)
     m["From"] = f"{msg.from_name} <{from_addr}>"
     m["To"] = f"{msg.to_name} <{msg.to_email}>" if msg.to_name else msg.to_email
@@ -44,6 +44,10 @@ def compose(msg: OutgoingEmail, from_addr: str, when: Any) -> bytes:
     if msg.references:
         m["References"] = " ".join(msg.references)
     m.set_content(msg.text)
+    for a in msg.attachments:
+        maintype, _, subtype = a["content_type"].partition("/")
+        m.add_attachment((files or {})[a["blob"]], maintype=maintype, subtype=subtype or "octet-stream",
+                         filename=a["filename"])
     return m.as_bytes()
 
 
@@ -57,7 +61,8 @@ def parse(raw: bytes, gmail_id: str, thread_id: str, internal_ms: str | None = N
         to=[a.lower() for _, a in getaddresses([str(m.get("To", ""))]) if a], subject=str(m.get("Subject", "")),
         text=text, message_id=str(m.get("Message-ID")) if m.get("Message-ID") else None,
         in_reply_to=str(m.get("In-Reply-To")) if m.get("In-Reply-To") else None,
-        references=str(m.get("References", "")).split(), raw=raw, received_at=internal_ms, from_name=name)
+        references=str(m.get("References", "")).split(), raw=raw, received_at=internal_ms, from_name=name,
+        attachments=[p.get_filename() or "" for p in m.iter_attachments()])
 
 
 class GmailProvider:
@@ -115,11 +120,11 @@ class GmailProvider:
             return json.loads(r.content), content or b""
         raise AssertionError("unreachable")
 
-    async def send(self, msg: OutgoingEmail) -> SentEmail:
+    async def send(self, msg: OutgoingEmail, files: dict[str, bytes] | None = None) -> SentEmail:
         existing = await self.find_sent(msg)
         if existing:
             return existing
-        raw = compose(msg, self.address, self.clock.now())
+        raw = compose(msg, self.address, self.clock.now(), files)
         body: dict[str, Any] = {"raw": base64.urlsafe_b64encode(raw).decode("ascii")}
         if msg.provider_thread_id:
             body["threadId"] = msg.provider_thread_id

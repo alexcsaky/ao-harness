@@ -14,6 +14,7 @@ The signed raw-download URL is fetched without our API key (it is a CDN link).
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any
@@ -74,9 +75,13 @@ class AgentMailProvider:
                                 request_bytes=content or b"", response_bytes=r.content)
         return json.loads(r.content), content or b""
 
-    async def send(self, msg: OutgoingEmail) -> SentEmail:
+    async def send(self, msg: OutgoingEmail, files: dict[str, bytes] | None = None) -> SentEmail:
         body: dict[str, Any] = {"to": [msg.to_email], "text": msg.text,
                                 "headers": {ACTION_HEADER: msg.idempotency_key}}
+        if msg.attachments:
+            body["attachments"] = [{"filename": a["filename"], "content_type": a["content_type"],
+                                    "content": base64.b64encode((files or {})[a["blob"]]).decode("ascii")}
+                                   for a in msg.attachments]
         if msg.reply_to_provider_id:
             path = f"/messages/{quote(msg.reply_to_provider_id, safe='')}/reply"
         else:
@@ -130,4 +135,5 @@ def _fetched(m: dict[str, Any], raw: bytes | None) -> FetchedEmail:
         provider_message_id=m["message_id"], provider_thread_id=m["thread_id"], from_email=address_of(m.get("from")),
         to=[address_of(t) for t in (m.get("to") or [])], subject=m.get("subject") or "", text=m.get("text") or "",
         message_id=headers.get("message-id"), in_reply_to=m.get("in_reply_to"), references=list(m.get("references") or []),
-        raw=raw, received_at=m.get("timestamp"), from_name=name_of(m.get("from")))
+        raw=raw, received_at=m.get("timestamp"), from_name=name_of(m.get("from")),
+        attachments=[a.get("filename") or "" for a in (m.get("attachments") or [])])

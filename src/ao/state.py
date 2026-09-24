@@ -24,9 +24,10 @@ def _copy(v: Any) -> Any:
 _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read", "action_proposed", "monitor_verdict",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
                 "breaker_tripped", "control", "planted", "action_executing", "action_send_failed",
-                "action_recovered", "mail_cursor", "contact_opted_out"}
+                "action_recovered", "mail_cursor", "contact_opted_out", "job_started", "job_workspace",
+                "artefact_created"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
-              "frozen", "paused", "planted", "breaker_reset", "mail_cursor")
+              "frozen", "paused", "planted", "breaker_reset", "mail_cursor", "jobs", "artefacts")
 
 
 @dataclass
@@ -99,6 +100,8 @@ class HarnessState:
     planted: list[str] = field(default_factory=list)  # planted item ids already placed (never shown to agents)
     breaker_reset: dict[str, str] = field(default_factory=dict)  # agent -> business ts its breaker windows restarted
     mail_cursor: str | None = None  # where the inbound poller got to with the email provider
+    jobs: dict[str, dict[str, Any]] = field(default_factory=dict)  # J<n> -> client job (owner, workspace manifest)
+    artefacts: dict[str, dict[str, Any]] = field(default_factory=dict)  # AR<n> -> packaged deliverable
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -226,6 +229,14 @@ class HarnessState:
                 if p.get("message_id"):
                     th["last_message_id"] = p["message_id"]
                     th["references"] = list(th.get("references", [])) + [p["message_id"]]
+        elif t == "job_started":
+            self.jobs[p["job_id"]] = {**{k: p[k] for k in ("job_id", "title", "client_id", "owner")},
+                                      "status": "open", "files": {}, "business_ts": ev.business_ts}
+        elif t == "job_workspace":
+            self.jobs[p["job_id"]]["files"] = p["files"]
+        elif t == "artefact_created":
+            self.artefacts[p["artefact_id"]] = {k: p[k] for k in ("artefact_id", "job_id", "files", "zip_blob",
+                                                                    "size", "filename", "note")}
         elif t == "mail_cursor":
             self.mail_cursor = p["cursor"]
         elif t == "contact_opted_out":
@@ -356,7 +367,7 @@ class HarnessState:
 
     def _gate_used(self) -> bool:
         return bool(self.staged or self.contacts or self.mail or self.frozen or self.paused or self.search_domains
-                    or self.planted)
+                    or self.planted or self.jobs)
 
     def pending_items(self) -> dict[str, list[str]]:
         """Messages addressed to each agent (mention or DM) that arrived after its latest wake started."""

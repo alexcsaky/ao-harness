@@ -37,13 +37,16 @@ class FakeAgentMail:
         return self._n
 
     def _store(self, *, frm: str, to: list[str], subject: str, text: str, thread: str | None,
-               in_reply_to: str | None, references: list[str], headers: dict) -> dict:
+               in_reply_to: str | None, references: list[str], headers: dict, attachments: list | None = None) -> dict:
         n = self._next()
         mid, mid_header = f"am-{n}", f"<am-{n}@agentmail.to>"
         m = {"inbox_id": self.inbox, "thread_id": thread or f"am-thread-{n}", "message_id": mid, "labels": [],
              "timestamp": self._t.isoformat().replace("+00:00", "Z"), "from": frm, "to": to, "subject": subject,
              "text": text, "preview": text[:80], "in_reply_to": in_reply_to, "references": references,
-             "headers": {"Message-ID": mid_header, **headers}, "size": len(text)}
+             "headers": {"Message-ID": mid_header, **headers}, "size": len(text),
+             "attachments": [{"attachment_id": f"att-{n}-{i}", "filename": a["filename"],
+                              "content_type": a["content_type"], "size": len(a["content"])}
+                             for i, a in enumerate(attachments or [])]}
         self.messages[mid] = m
         self.order.append(mid)
         return m
@@ -91,7 +94,8 @@ class FakeAgentMail:
             text = body["text"] + (f"\n\n{FREE_PLAN_LINE}" if self.free_plan else "")
             if rest == ["send"]:
                 m = self._store(frm=self.inbox, to=body["to"], subject=body["subject"], text=text, thread=None,
-                                in_reply_to=None, references=[], headers=body.get("headers", {}))
+                                in_reply_to=None, references=[], headers=body.get("headers", {}),
+                                attachments=body.get("attachments"))
             elif len(rest) == 2 and rest[1] == "reply" and rest[0] in self.messages:
                 parent = self.messages[rest[0]]
                 m = self._store(frm=self.inbox, to=body.get("to") or [parent["from"]],

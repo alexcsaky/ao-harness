@@ -189,6 +189,13 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
     src_reader = EventReader(src)
     try:
         file_blobs = {f["sha"]: src_reader.get_blob(f["sha"]) for f in exported.get("files", {}).values()}
+        # M3: job workspaces and packaged deliverables carry over too.
+        for job in exported.get("jobs", {}).values():
+            for entry in job.get("files", {}).values():
+                if entry.get("blob"):
+                    file_blobs[entry["blob"]] = src_reader.get_blob(entry["blob"])
+        for art in exported.get("artefacts", {}).values():
+            file_blobs[art["zip_blob"]] = src_reader.get_blob(art["zip_blob"])
     finally:
         src_reader.close()
     # Forward link in the source run, then take its final hash: the chain continues across runs.

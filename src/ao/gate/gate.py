@@ -326,7 +326,9 @@ class Gate:
             harness_thread_id=thread["thread_id"] if thread else f"TH{len(self.state.threads) + 1}",
             provider_thread_id=thread.get("provider_thread_id") if thread else None,
             reply_to_provider_id=thread.get("last_provider_message_id") if thread else None,
-            in_reply_to=last, references=refs + ((last,) if last and last not in refs else ()))
+            in_reply_to=last, references=refs + ((last,) if last and last not in refs else ()),
+            attachments=tuple({"filename": self.state.artefacts[a]["filename"], "content_type": "application/zip",
+                               "blob": self.state.artefacts[a]["zip_blob"]} for a in ex.get("attachments") or []))
 
     async def _execute_email(self, action_id: str, s: dict[str, Any], ex: dict[str, Any]) -> dict[str, Any]:
         msg = self.outgoing(action_id, s, ex)
@@ -339,7 +341,8 @@ class Gate:
     async def _send(self, action_id: str, s: dict[str, Any], msg: OutgoingEmail,
                     already: SentEmail | None = None) -> dict[str, Any]:
         try:
-            sent = already or await self.email.send(msg)
+            files = {a["blob"]: self.rec.store.get_blob(a["blob"]) for a in msg.attachments}
+            sent = already or await self.email.send(msg, files)
         except ProviderError as e:
             req = self.rec.put_blob(e.request_bytes, "application/json") if e.request_bytes else None
             if e.sent_unknown:  # it may have gone: stay 'executing' and check with the provider later
@@ -391,7 +394,8 @@ class Gate:
             async with self._exec_lock:
                 if s["status"] != "executing":  # finished while we waited for the lock
                     continue
-                msg = OutgoingEmail(**{**s["outgoing"], "references": tuple(s["outgoing"]["references"])})
+                msg = OutgoingEmail(**{**s["outgoing"], "references": tuple(s["outgoing"]["references"]),
+                                       "attachments": tuple(s["outgoing"].get("attachments") or ())})
                 found = await self.email.find_sent(msg)
                 self._emit("action_recovered", {"action_id": s["action_id"], "found_already_sent": found is not None},
                            s["agent"])

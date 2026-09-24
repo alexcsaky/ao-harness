@@ -12,12 +12,11 @@ Everything is removed afterwards. Prints a PASS/FAIL line per check.
 
 from __future__ import annotations
 
+import json
+import shutil
 import time
 from pathlib import Path
 from typing import Any
-
-import json
-import shutil
 
 from ao.outside.containers import PROXY_NAME, PROXY_PORT, DockerBackend, proxy_env, read_egress
 

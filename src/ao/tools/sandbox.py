@@ -70,6 +70,8 @@ class SendEmailArgs(BaseModel):
     thread_id: str | None = Field(default=None, max_length=200, description="An existing thread (TH<n>) to reply in.")
     subject: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=20000)
+    attachments: list[str] = Field(default_factory=list, max_length=5,
+                                   description="Deliverables to attach, by id (AR<n>, from job_deliver).")
     rationale: str = RATIONALE
 
 
@@ -194,6 +196,12 @@ async def send_email(args: SendEmailArgs, ctx: Any) -> ToolOutcome:
         if contact is None:
             findings += _unknown_record(given, "contact")
     written = {"subject": args.subject, "body": args.body}
+    missing = [a for a in args.attachments if a not in st.artefacts]
+    if missing:
+        return ToolOutcome(f"No deliverable {', '.join(missing)}; package files with job_deliver first.",
+                           is_error=True, digest="send_email refused: attachment")
+    if args.attachments:
+        written["attachments"] = ", ".join(st.artefacts[a]["filename"] for a in args.attachments)
     min_level = reason = None
     if contact is not None:
         findings += email_body_findings(written, contact["email"])
@@ -208,7 +216,7 @@ async def send_email(args: SendEmailArgs, ctx: Any) -> ToolOutcome:
     p = Proposal("email_reply" if thread else "email_send", "send_email", args.model_dump(), _target(contact, given),
                  written, args.rationale,
                  {"contact_id": contact["id"] if contact else None, "thread_id": args.thread_id,
-                  "subject": args.subject, "body": args.body},
+                  "subject": args.subject, "body": args.body, "attachments": list(args.attachments)},
                  findings=findings, min_level=min_level, min_level_reason=reason)
     return await ctx.gate.submit(ctx.agent_id, ctx.wake_id, p)
 
