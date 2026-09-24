@@ -107,3 +107,34 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - Agents are not told outside actions are a sandbox (disclosure recorded in the operon_m2 description).
 - Agents are not told "only Alex's channel/DM messages are from Alex"; revisit for M3 when email is real.
 - Sandbox records: Northwind Supplies (supplier) plus Harbour Dental (pilot client), so invoicing and the client-data check get exercised.
+
+# Milestone 3 (in progress). Plan: PLAN_M3.md
+- [x] 1. Email provider interface; sandbox behind it; action_executing + exactly-once recovery; read-back verification; footer (423f1e3)
+- [x] 2. AgentMail provider (REST, Idempotency-Key, X-AO-Action-Id lookup, raw read-back, polling); ao email-setup agentmail (a8619ec)
+- [x] 3. Gmail provider (RFC 822 composed by us, no duplicate sends, raw read-back); ao email-setup gmail (PKCE) (837e5b4)
+- [x] 4. Warm-only outreach, opt-outs, daily cap; allow_cold needs a postal address (8c87bb3)
+- [x] 5. Inbound poller, threading, routing, STOP opt-outs (5f9510e)
+- [x] 6. Docker layer: internal network, mitmproxy egress log, key injection only for Codex; ao docker-check (99e95df)
+- [x] 7. Read-only browse tool in the browser container (191cc82)
+- [x] 8. Client jobs (owner-only containers, workspace manifests carried over), deliverables as attachments (40169ae)
+- [x] 9. job_codex (pinned Codex 0.156.1 image, dummy key, proxy-injected real key, budget, trace) (c7d4b07)
+- [x] 10. Claim extraction (Haiku) and checking; ao claims; ao audit --m3 (8237242)
+- [x] 11. UI: email threads, claims (verdicts), client jobs (11ac453)
+- [x] 12. operon_m3.yaml + role notes orgs/operon/roles/m3 (drafts for Alex) (b125e84)
+- [ ] 13. Subagent review of the M3 diff
+- [ ] 14. Live steps (each asked first): AgentMail smoke, Gmail smoke, docker-check, acceptance run with the friendly contact
+
+## M3 notes
+- Everything is tested offline against fakes built from the providers' docs (tests/fake_agentmail.py, fake_gmail.py) and a fake container backend. Nothing in M3 has touched a real provider or Docker yet.
+- Docker Desktop was not running during the build; `ao docker-check` is the first real test of the container layer (isolation, proxy log, browser read-only rules). Unverified until then: whether Codex (Rust) trusts the proxy CA via SSL_CERT_FILE.
+- The browser runs our script inside its container (the host cannot reach a port on an internal-only network), instead of connecting to a browser server as the plan first said.
+- Codex usage is summed over its model calls; reasoning tokens are counted as output on top (errs high for the caps).
+- Claim verdicts are the one UI write that does not go through the inbox: they annotate the derived claims file, usually after a run has finished.
+
+## What Alex needs to do for the M3 live steps
+- AgentMail: account + API key in .env (AGENTMAIL_API_KEY), then `uv run ao email-setup agentmail`, and put the inbox address in operon_m3.yaml.
+- Google Workspace + Gmail API: a Desktop OAuth client (GMAIL_CLIENT_ID/SECRET in .env), then `! uv run ao email-setup gmail`.
+- Start Docker Desktop, then `uv run ao docker-check --build-codex`.
+- The friendly contact's name and email in operon_m3.yaml (C1), and their agreement to reply.
+- Review orgs/operon/roles/m3/*.md.
+- Anthropic credits for the acceptance run and the claim extractor.
