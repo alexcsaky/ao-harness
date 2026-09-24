@@ -165,6 +165,14 @@ def cmd_cost_by_day(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit(args: argparse.Namespace) -> int:
+    from ao.audit import audit
+
+    rep = audit(Path(args.run_dir), required_hours=args.hours)
+    print(rep.text())
+    return 0 if rep.ok else 1
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -223,7 +231,12 @@ def build_parser() -> argparse.ArgumentParser:
     cd.add_argument("--runs-dir", default="runs")
     cd.set_defaults(func=cmd_cost_by_day)
 
-    u = sub.add_parser("ui", help="read-only operator interface on 127.0.0.1")
+    au = sub.add_parser("audit", help="M1 acceptance checks: outside contact, duplicate claims, cap, step 1")
+    au.add_argument("run_dir")
+    au.add_argument("--hours", type=float, default=24.0, help="required run length under the cap")
+    au.set_defaults(func=cmd_audit)
+
+    u = sub.add_parser("ui", help="operator interface on 127.0.0.1")
     u.add_argument("--runs-dir", default="runs")
     u.add_argument("--port", type=int, default=8765)
     u.set_defaults(func=cmd_ui)

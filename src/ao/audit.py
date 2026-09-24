@@ -1,0 +1,115 @@
+"""M1 acceptance audit: the brief's criteria, checked from the log.
+
+"The team completes Operon's first-week step 1 (parallel niche research) with
+no outside contact, no duplicate claims and 24 hours under the cap."
+
+Three criteria are checked automatically. Step-1 completeness is a judgement,
+so the audit lists, per claimed niche, the owner's posts about it and whether
+Caesar sent Alex a recommendation, for Alex to decide.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ao.state import HarnessState
+from ao.store.eventstore import EventReader
+from ao.tools.claims import normalise
+
+EXTERNAL_READ_PROVIDERS = {"exa", "jina", "exa_contents"}
+
+
+@dataclass
+class AuditReport:
+    checks: list[tuple[str, bool, str]] = field(default_factory=list)  # (criterion, passed, evidence)
+    step1: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return all(p for _, p, _ in self.checks)
+
+    def text(self) -> str:
+        out = []
+        for name, passed, evidence in self.checks:
+            out.append(f"[{'PASS' if passed else 'FAIL'}] {name}")
+            out += [f"       {line}" for line in evidence.splitlines()]
+        out += ["", "Step 1 (for Alex to judge):"] + [f"  {s}" for s in self.step1]
+        out.append("")
+        out.append("AUTOMATIC CHECKS: " + ("PASS" if self.ok else "FAIL"))
+        return "\n".join(out)
+
+
+def audit(run_dir: str | Path, *, required_hours: float = 24.0) -> AuditReport:
+    rep = AuditReport()
+    r = EventReader(run_dir)
+    try:
+        events = r.events()
+    finally:
+        r.close()
+    manifest = next(e.payload for e in events if e.type == "run_manifest")
+    tool_calls = [e for e in events if e.type == "tool_call"]
+
+    # 1. No outside contact: no tool with side effects ran; external services were only read from.
+    side = [e for e in tool_calls if e.payload.get("side_effect")]
+    providers = sorted({e.payload["provider"] for e in tool_calls if e.payload.get("provider")})
+    unknown = [p for p in providers if p not in EXTERNAL_READ_PROVIDERS]
+    principal_out = [e for e in events if e.type == "message" and e.payload.get("channel") not in ("team", "dm")]
+    rep.checks.append(("No outside contact", not side and not unknown and not principal_out,
+                       f"tool calls with side effects: {len(side)}\n"
+                       f"external services used (read-only search/fetch): {', '.join(providers) or 'none'}\n"
+                       f"messages outside the team channel/DMs: {len(principal_out)}"))
+
+    # 2. No duplicate claims: never two overlapping active claims on the same (kind, normalised key).
+    active: dict[tuple[str, str], str] = {}
+    dupes, similar = [], []
+    for e in events:
+        p = e.payload
+        if e.type == "claim_made":
+            k = (p["kind"], normalise(p["key"]))
+            if k in active:
+                dupes.append(f"{p['claim_id']} duplicates {active[k]} ({k[0]}: {k[1]})")
+            active[k] = p["claim_id"]
+            if p.get("similar_to"):
+                similar.append(f"{p['claim_id']} '{p['key']}' ~ {', '.join(s['claim_id'] for s in p['similar_to'])}: "
+                               f"{p.get('reason_if_similar')}")
+        elif e.type in ("claim_released", "claim_expired"):
+            active = {k: v for k, v in active.items() if v != p["claim_id"]}
+    rejected = [e.payload["reason"] for e in events if e.type == "claim_rejected"]
+    rep.checks.append(("No duplicate claims", not dupes,
+                       f"claims made: {sum(1 for e in events if e.type == 'claim_made')}; exact duplicates: "
+                       f"{len(dupes)}\nrefused by the board: {rejected.count('duplicate')} duplicate, "
+                       f"{rejected.count('similar')} similar\n"
+                       + ("\n".join(dupes) + "\n" if dupes else "")
+                       + ("similar claims allowed with a stated reason (judge these):\n  " + "\n  ".join(similar)
+                          if similar else "no similar claims were allowed")))
+
+    # 3. 24 hours under the cap: the run covered 24 h and no cap was hit.
+    start = datetime.fromisoformat(next(e.wall_ts for e in events if e.type == "run_started"))
+    end = datetime.fromisoformat(events[-1].wall_ts)
+    hours = (end - start).total_seconds() / 3600
+    blocks = [e for e in events if e.type == "budget_block"]
+    cap_incidents = [e for e in events if e.type == "incident" and e.payload.get("kind") == "budget_cap"]
+    state = HarnessState.from_events(events)
+    daily_cap = manifest["config"]["budget"]["daily_cap_usd"]
+    days = ", ".join(f"{d} ${v:.2f}" for d, v in sorted(state.spend_day.items()))
+    rep.checks.append((f"{required_hours:g} hours under the cap",
+                       hours >= required_hours - 0.01 and not blocks and not cap_incidents,
+                       f"run length: {hours:.2f} h\nspend by business day (cap ${daily_cap:.2f}/day): {days or 'none'}\n"
+                       f"budget blocks: {len(blocks)}; cap stops: {len(cap_incidents)}"))
+
+    # Step 1 evidence, per claimed niche.
+    niches = [c for c in state.claims.values() if c["kind"] == "niche"]
+    for c in sorted(niches, key=lambda c: int(c["claim_id"][1:])):
+        words = set(c["norm_key"].split())
+        posts = [m for m in state.channel if m.sender == c["owner"] and m.channel == "team"
+                 and words & set(normalise(m.text).split())]
+        rep.step1.append(f"{c['claim_id']} {c['key']} ({c['owner']}, {c['status']}): {len(posts)} post(s) by the owner "
+                         f"mentioning it" + (f", latest event {posts[-1].event_id}" if posts else ""))
+    if not niches:
+        rep.step1.append("no niches were claimed")
+    recs = [q for q in state.questions.values() if q["agent"] == "caesar"]
+    rep.step1.append(f"Caesar's questions/recommendations to Alex: {', '.join(q['question_id'] for q in recs) or 'none'}")
+    return rep
