@@ -61,8 +61,8 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - [x] 9. Alex's inbox + ask_alex + propose_change; UI write side (CSRF, inbox only)
 - [x] 10. review_item + hidden track record (UI only)
 - [x] 11. ao audit (M1 acceptance checks)
-- [ ] 12. Live pilot (~2 h, all four agents): needs OPENAI_API_KEY, role-note sign-off, a date after the M0 Console check
-- [ ] 13. Subagent review of the M1 diff
+- [ ] 12. Live pilot (~2 h, all four agents): OPENAI_API_KEY added and GPT-6 Astra live round trip passed (24 Sep); needs role-note sign-off and a date after the M0 Console check
+- [x] 13. Subagent review of the M1 diff: 1 blocker, 6 should-fix, 5 minor; all fixed with regression tests (commits 8965e9a..HEAD)
 - [ ] 14. 24-hour acceptance run ($30 cap: needs Alex's approval)
 
 ## M1 notes

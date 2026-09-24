@@ -33,3 +33,35 @@ async def test_audit_on_a_team_run(tmp_path, capsys):
     # 24 hours are required by default; a 1-hour run fails that check.
     assert main(["audit", str(result.run_dir)]) == 1
     assert "[FAIL] 24 hours under the cap" in capsys.readouterr().out
+
+
+async def test_audit_follows_a_resume_chain_and_lists_fetches(tmp_path):
+    from datetime import timedelta
+
+    from ao.models.fake import FakeModelClient
+    from ao.runtime.run import Lineage
+    from tests.fakes import WED_10_PT
+
+    class Crash(BaseException):
+        pass
+
+    class CrashLater(FakeModelClient):
+        async def call(self, request):
+            if len(self.requests) == 3:
+                raise Crash()
+            return await super().call(request)
+
+    marcus = CrashLater(lambda req, n: tool_response("fetch_page", {"url": "https://example.org/form?x=1"}, f"f{n}"))
+    cato = lambda r, n: oa_text_response("ok")  # noqa: E731
+    try:
+        await team_run(tmp_path, {"caesar": idle, "livia": idle, "marcus": marcus, "cato": cato},
+                       minutes=60, run_id="part1")
+    except Crash:
+        pass
+    await team_run(tmp_path, {"caesar": idle, "livia": idle, "marcus": idle, "cato": cato}, minutes=60,
+                   run_id="part2", start=WED_10_PT + timedelta(minutes=30), lineage=Lineage(tmp_path / "part1", "resume"))
+    rep = audit(tmp_path / "part2", required_hours=1.4)
+    text = rep.text()
+    assert "audited as one run across 2 resumed parts: part1, part2" in text
+    assert dict((n, ok) for n, ok, _ in rep.checks)["1.4 hours under the cap"]  # 10:00 -> 11:30 across the crash
+    assert "https://example.org/form?x=1" in text and "example.org" in text

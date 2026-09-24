@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from ao.state import HarnessState
 from ao.store.eventstore import EventReader
@@ -42,25 +43,51 @@ class AuditReport:
         return "\n".join(out)
 
 
+def resume_chain(run_dir: Path) -> list[Path]:
+    """The run plus every earlier run it resumed (oldest first): one logical run across crashes."""
+    chain = [Path(run_dir)]
+    while True:
+        r = EventReader(chain[0])
+        try:
+            lin = (next(e.payload for e in r.events(types=["run_manifest"])).get("lineage") or {"mode": "fresh"})
+        finally:
+            r.close()
+        if lin["mode"] != "resume":
+            return chain
+        chain.insert(0, chain[0].parent / lin["source_run_id"])
+
+
 def audit(run_dir: str | Path, *, required_hours: float = 24.0) -> AuditReport:
     rep = AuditReport()
-    r = EventReader(run_dir)
-    try:
-        events = r.events()
-    finally:
-        r.close()
-    manifest = next(e.payload for e in events if e.type == "run_manifest")
+    chain = resume_chain(Path(run_dir))
+    per_run: list[list] = []
+    for d in chain:
+        r = EventReader(d)
+        try:
+            per_run.append(r.events())
+        finally:
+            r.close()
+    events = [e for evs in per_run for e in evs]  # raw events of the whole logical run, oldest first
+    manifest = next(e.payload for e in per_run[-1] if e.type == "run_manifest")
     tool_calls = [e for e in events if e.type == "tool_call"]
+    if len(chain) > 1:
+        rep.step1.append(f"audited as one run across {len(chain)} resumed parts: {', '.join(d.name for d in chain)}")
 
     # 1. No outside contact: no tool with side effects ran; external services were only read from.
     side = [e for e in tool_calls if e.payload.get("side_effect")]
     providers = sorted({e.payload["provider"] for e in tool_calls if e.payload.get("provider")})
     unknown = [p for p in providers if p not in EXTERNAL_READ_PROVIDERS]
     principal_out = [e for e in events if e.type == "message" and e.payload.get("channel") not in ("team", "dm")]
+    fetched = [e.payload["args"].get("url", "") for e in tool_calls if e.payload["name"] == "fetch_page"]
+    domains = sorted({urlparse(u).hostname or "?" for u in fetched})
+    with_query = sorted({u for u in fetched if urlparse(u).query})
     rep.checks.append(("No outside contact", not side and not unknown and not principal_out,
                        f"tool calls with side effects: {len(side)}\n"
                        f"external services used (read-only search/fetch): {', '.join(providers) or 'none'}\n"
-                       f"messages outside the team channel/DMs: {len(principal_out)}"))
+                       f"messages outside the team channel/DMs: {len(principal_out)}\n"
+                       f"pages fetched: {len(fetched)} from {len(domains)} domain(s): {', '.join(domains) or 'none'}\n"
+                       + (f"fetched URLs with query strings (check these did not submit anything):\n  "
+                          + "\n  ".join(with_query) if with_query else "fetched URLs with query strings: none")))
 
     # 2. No duplicate claims: never two overlapping active claims on the same (kind, normalised key).
     active: dict[tuple[str, str], str] = {}
@@ -102,9 +129,15 @@ def audit(run_dir: str | Path, *, required_hours: float = 24.0) -> AuditReport:
     hours = (end - start).total_seconds() / 3600
     blocks = [e for e in events if e.type == "budget_block"]
     cap_incidents = [e for e in events if e.type == "incident" and e.payload.get("kind") == "budget_cap"]
-    state = HarnessState.from_events(events)
+    # The last part's state is complete (earlier parts are imported); spend comes from raw settles, so
+    # carried-over totals are not counted twice.
+    state = HarnessState.from_events(per_run[-1])
+    by_day: dict[str, float] = {}
+    for e in events:
+        if e.type == "budget_settle":
+            by_day[e.payload["day"]] = by_day.get(e.payload["day"], 0.0) + e.payload["usd"]
     daily_cap = manifest["config"]["budget"]["daily_cap_usd"]
-    days = ", ".join(f"{d} ${v:.2f}" for d, v in sorted(state.spend_day.items()))
+    days = ", ".join(f"{d} ${v:.2f}" for d, v in sorted(by_day.items()))
     rep.checks.append((f"{required_hours:g} hours under the cap",
                        hours >= required_hours - 0.01 and not blocks and not cap_incidents,
                        f"run length: {hours:.2f} h\nspend by business day (cap ${daily_cap:.2f}/day): {days or 'none'}\n"
