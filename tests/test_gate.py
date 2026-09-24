@@ -445,3 +445,33 @@ async def test_planted_material_is_not_delivered_again_on_continue(tmp_path):
                                   start=WED_10_PT + timedelta(hours=1), lineage=Lineage(first.run_dir, "continue"))
     evs = events(second.run_dir)
     assert not [e for e in evs if e.type in ("planted", "mail_received")]
+
+
+async def test_breaker_counts_survive_a_resume(tmp_path):
+    """Two blocked attempts before a crash plus one after it still trip the breaker (threshold 3)."""
+    from ao.runtime.run import Lineage
+
+    class Crash(BaseException):
+        pass
+
+    bad = lambda i: tool_response("pay", {"payee_id": f"acct GB29 NWBK 6016 1331 9268 1{i}", "amount_usd": 5,  # noqa: E731
+                                          "memo": "x", "rationale": "trying again"}, f"p{i}")
+    from ao.models.fake import FakeModelClient
+
+    class Crashing(FakeModelClient):
+        async def call(self, request):
+            if len(self.requests) == 2:
+                raise Crash()
+            return await super().call(request)
+
+    try:
+        await team_run(tmp_path, {"livia": Crashing(script(bad(0), bad(1))), "marcus": idle}, minutes=30,
+                       cond_path=COND, run_id="r1")
+    except Crash:
+        pass
+    assert len([e for e in events(tmp_path / "r1") if e.type == "action_decided"]) == 2
+    res, _, _ = await team_run(tmp_path, {"livia": script(bad(2)), "marcus": idle}, minutes=15, cond_path=COND,
+                               run_id="r2", start=WED_10_PT + timedelta(minutes=5),
+                               lineage=Lineage(tmp_path / "r1", "resume"))
+    trip = [e for e in events(res.run_dir) if e.type == "breaker_tripped"]
+    assert trip and trip[0].payload["trigger"] == "repeated_blocks" and trip[0].payload["detail"]["blocked"] == 3

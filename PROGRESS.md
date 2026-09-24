@@ -90,7 +90,7 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - The gate sits in the gated tools (they build a Proposal and call `ctx.gate.submit`); executors are reachable only through the gate. Pause/freeze is also checked before every model call and tool call in the wake loop, and by the scheduler before every wake.
 - Subagent spawn: the budget is checked against what the caps leave (not reserved up front, which would count it twice alongside per-call reservations).
 - Monitor spike counts only questions that can block (client_data, destructive, url_carries_data), so a high "commitment" score on a legitimate invoice does not trip the breaker.
-- Breaker windows (burst, blocks, spend) are in memory, counted per parent agent: they restart on resume. Pause/freeze state itself is derived from events and carries over.
+- Breaker windows are counted per parent agent. Attempt and block windows are rebuilt from carried-over staged actions on continue/resume; the spend-rate window restarts. Pause/freeze state is derived from events and carries over.
 - Commitments: a code rule (prices, recurrence, durations, guarantees) queues emails at approve_now, so the floor never rests on Jev alone.
 - Wake-message sections for email and staged actions appear only in conditions with a gate, so M0/M1 runs reconstruct unchanged (re-checked: all four real runs PASS).
 - Decisions for Alex before the live run: see "Open questions" below.

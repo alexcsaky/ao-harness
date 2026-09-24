@@ -350,6 +350,7 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
     cond = lc.condition
     hooks.breakers = Breakers(cond.gate.breakers if cond.gate else None, rec, clock, hooks.resume)
     budget.on_settle = hooks.breakers.observe_spend
+    hooks.breakers.seed()  # windows survive a continue/resume
     if cond.gate is None:
         return None
     mcfg = cond.gate.monitor

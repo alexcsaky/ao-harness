@@ -36,6 +36,16 @@ class Breakers:
     def blocked(self, agent_id: str) -> str | None:
         return self.state.blocked(agent_id)
 
+    def seed(self) -> None:
+        """Rebuild the attempt and block windows from the staged actions a continued or resumed run carries
+        over, so a restart does not wipe the count. (Spend-rate windows restart; spend has no per-call
+        timestamps in carried-over state.)"""
+        for s in sorted(self.state.staged.values(), key=lambda s: int(s["action_id"][1:])):
+            agent, at = s["agent"].split(".")[0], datetime.fromisoformat(s["business_ts"])
+            self._attempts.setdefault(agent, deque()).append(at)
+            if s["status"] == "blocked":
+                self._blocks.setdefault(agent, deque()).append(at)
+
     # -- automatic trips ------------------------------------------------------
 
     def _trip(self, agent_id: str, trigger: str, detail: dict[str, Any]) -> None:
