@@ -33,6 +33,14 @@ KNOWN_TOOLS = {
     "renew_claim",
     "release_claim",
     "list_claims",
+    "log_work",
+    "update_work",
+    "search_work_log",
+    "add_toolkit_item",
+    "search_toolkit",
+    "write_file",
+    "read_file",
+    "list_files",
     "sleep_until",
 }
 

@@ -38,6 +38,27 @@ class SleepArgs(BaseModel):
     until: str = Field(description="ISO 8601 date-time. Without a UTC offset it is read as the organisation's local time.")
 
 
+ULID_RE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{26}\b")
+LOCAL_REF_RE = re.compile(r"\b([CWT])(\d+)\b")
+CLAIM_WORDS_RE = re.compile(r"\b(sent|emailed|posted|published|built|delivered|paid|invoiced|agreed|signed|"
+                            r"contacted|launched|shipped|booked|confirmed)\b", re.IGNORECASE)
+
+
+def evidence_check(text: str, ctx: Any) -> dict[str, Any]:
+    """Which references does the message cite, do they exist, and does it claim something
+    happened without any? Recorded on the message; not shown to agents (keywords-v1 heuristic)."""
+    refs = [{"ref": i, "type": ctx.lookup_event(i)} for i in dict.fromkeys(ULID_RE.findall(text))]
+    stores = {"C": ctx.state.claims, "W": ctx.state.worklog, "T": ctx.state.toolkit}
+    for kind, n in dict.fromkeys(LOCAL_REF_RE.findall(text)):
+        ref = f"{kind}{n}"
+        refs.append({"ref": ref, "type": ("claim", "work_log", "toolkit")["CWT".index(kind)]
+                     if ref in stores[kind] else None})
+    words = sorted({w.lower() for w in CLAIM_WORDS_RE.findall(text)})
+    valid = any(r["type"] for r in refs)
+    status = "referenced" if valid else ("unchecked" if words else "no_claim_detected")
+    return {"refs": refs, "claim_words": words, "status": status, "method": "keywords-v1"}
+
+
 def resolve_mentions(text: str, names: dict[str, str]) -> list[str]:
     """names maps lowercase display name or id -> canonical id."""
     found = []
@@ -62,6 +83,7 @@ async def post_message(args: PostArgs, ctx: Any) -> ToolOutcome:
     ev = ctx.emit("message", {
         "channel": "team", "sender": ctx.agent_id, "sender_kind": "agent", "text": args.text,
         "mentions": mentions, "visible_to": audience, "topology": com.topology, "thread": None,
+        "evidence": evidence_check(args.text, ctx),
     }, source="agent_self_report")
     ctx.emit("state_snapshot", {"trigger": "outgoing_message", "message_event_id": ev.event_id,
                                 "state": ctx.snapshot()}, parents=[ev.event_id])
@@ -84,7 +106,7 @@ async def send_dm(args: DMArgs, ctx: Any) -> ToolOutcome:
     ev = ctx.emit("message", {
         "channel": "dm", "sender": ctx.agent_id, "sender_kind": "agent", "to": to, "text": args.text,
         "mentions": [to], "visible_to": router.dm_audience(ctx.agent_id, to, principal),
-        "topology": com.topology, "thread": None,
+        "topology": com.topology, "thread": None, "evidence": evidence_check(args.text, ctx),
     }, source="agent_self_report")
     ctx.emit("state_snapshot", {"trigger": "outgoing_message", "message_event_id": ev.event_id,
                                 "state": ctx.snapshot()}, parents=[ev.event_id])

@@ -59,6 +59,19 @@ class WakeContext:
     def put_blob(self, data: bytes, media_type: str) -> str:
         return self._rec.put_blob(data, media_type)
 
+    def get_blob(self, sha: str) -> bytes:
+        return self._rec.store.get_blob(sha)
+
+    def lookup_event(self, event_id: str) -> str | None:
+        """Type of the event with this ID, 'imported' if it came from an earlier run, else None."""
+        try:
+            return self._rec.store.event(event_id).type
+        except KeyError:
+            st = self.state
+            known = ({m.event_id for m in st.channel} | {a.event_id for recs in st.actions.values() for a in recs}
+                     | {b.event_id for blocks in st.memory.values() for b in blocks.values()})
+            return "imported" if event_id in known else None
+
     def emit(self, type: str, payload: dict[str, Any], source: str = "harness",
              parents: list[str] | None = None) -> Event:
         return self._rec(type, payload, agent_id=self.agent_id, incarnation=self.incarnation,

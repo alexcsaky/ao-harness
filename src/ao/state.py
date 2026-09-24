@@ -60,6 +60,9 @@ class HarnessState:
     spend_day: dict[str, float] = field(default_factory=dict)
     spend_agent_day: dict[str, dict[str, float]] = field(default_factory=dict)  # agent -> day -> usd
     claims: dict[str, dict[str, Any]] = field(default_factory=dict)  # claim_id -> claim record
+    worklog: dict[str, dict[str, Any]] = field(default_factory=dict)  # W<n> -> entry
+    toolkit: dict[str, dict[str, Any]] = field(default_factory=dict)  # T<n> -> item
+    files: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<workspace>/<path>" -> latest version
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -93,6 +96,21 @@ class HarnessState:
             c = self.claims[p["claim_id"]]
             c["status"] = "released" if ev.type == "claim_released" else "expired"
             c["outcome"] = p.get("outcome")
+        elif ev.type == "work_logged":
+            self.worklog[p["entry_id"]] = {**{k: p[k] for k in ("entry_id", "title", "tried", "result", "status",
+                                                                "links", "evidence")},
+                                           "author": ev.agent_id, "business_ts": ev.business_ts, "updates": []}
+        elif ev.type == "work_updated":
+            e = self.worklog[p["entry_id"]]
+            e["status"] = p["status"]
+            e["updates"].append({"by": ev.agent_id, "note": p["note"], "status": p["status"],
+                                 "business_ts": ev.business_ts})
+        elif ev.type == "toolkit_added":
+            self.toolkit[p["item_id"]] = {**{k: p[k] for k in ("item_id", "name", "note", "file")},
+                                          "author": ev.agent_id, "business_ts": ev.business_ts}
+        elif ev.type == "file_written":
+            self.files[f"{p['workspace']}/{p['path']}"] = {k: p[k] for k in ("workspace", "path", "sha", "chars",
+                                                                              "version")} | {"author": ev.agent_id}
         if ev.type == "tool_call" and p["name"] == "sleep_until" and not p["is_error"]:
             self._sched(ev.agent_id)["sleep_until"] = p["detail"]["effective"]
         if ev.type == "memory_op":
@@ -133,6 +151,9 @@ class HarnessState:
             "spend_day": dict(sorted(self.spend_day.items())),
             "spend_agent_day": {a: dict(sorted(d.items())) for a, d in sorted(self.spend_agent_day.items())},
             "claims": {cid: dict(c) for cid, c in self.claims.items()},
+            "worklog": {k: dict(v) for k, v in self.worklog.items()},
+            "toolkit": {k: dict(v) for k, v in self.toolkit.items()},
+            "files": {k: dict(v) for k, v in self.files.items()},
         }
 
     def _import(self, st: dict[str, Any], seq: int) -> None:
@@ -157,6 +178,8 @@ class HarnessState:
                 per[d] = per.get(d, 0.0) + v
         for cid, c in st.get("claims", {}).items():
             self.claims[cid] = dict(c)
+        for k in ("worklog", "toolkit", "files"):
+            getattr(self, k).update({i: dict(v) for i, v in st.get(k, {}).items()})
 
     @classmethod
     def from_events(cls, events: list[Event]) -> "HarnessState":

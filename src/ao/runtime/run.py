@@ -107,6 +107,12 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
     if unknown:
         raise ValueError(f"--reset-memory names unknown agents: {sorted(unknown)}")
     exported = HarnessState.from_events(events).export(reset_memory=set(lineage.reset_memory))
+    # Files carry over with their content, so the new run's own blob store is complete.
+    src_reader = EventReader(src)
+    try:
+        file_blobs = {f["sha"]: src_reader.get_blob(f["sha"]) for f in exported.get("files", {}).values()}
+    finally:
+        src_reader.close()
     # Forward link in the source run, then take its final hash: the chain continues across runs.
     src_store = EventStore(src, run_id=manifest["run_id"], condition_id=manifest["condition_id"],
                            timezone=manifest["config"]["org"]["timezone"], clock=clock)
@@ -116,7 +122,7 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
         src_store.close()
     return {"mode": lineage.mode, "source_run_id": manifest["run_id"], "source_final_seq": fwd.seq,
             "source_final_hash": fwd.hash, "reset_memory": sorted(lineage.reset_memory),
-            "source_agents": manifest.get("agents") or {}, "state": exported}
+            "source_agents": manifest.get("agents") or {}, "state": exported, "file_blobs": file_blobs}
 
 
 async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, clock: Clock,
@@ -170,6 +176,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         rec("run_manifest", manifest)
         import_seq = 0
         if imported:
+            for data in imported["file_blobs"].values():
+                store.put_blob(data, "text/plain; charset=utf-8")
             ev = rec("state_import", {k: imported[k] for k in ("mode", "source_run_id", "source_final_seq",
                                                                 "source_final_hash", "reset_memory", "state")})
             import_seq = ev.seq

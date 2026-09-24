@@ -98,6 +98,17 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
         parts += ["", "# Claims board (active claims)"]
         parts += [render_claim(c, names) for c in active] or ["(none)"]
 
+    tools = set(lc.condition.agent(agent_id).tools)
+    if state.worklog or {"log_work", "search_work_log"} & tools:
+        entries = sorted(state.worklog.values(), key=lambda e: int(e["entry_id"][1:]))[-10:]
+        parts += ["", "# Shared work log (latest 10; search_work_log for more)"]
+        parts += [f"- {e['entry_id']} [{e['status']}] {e['title']} ({names.get(e['author'], e['author'])})"
+                  for e in entries] or ["(empty)"]
+    if state.toolkit or {"add_toolkit_item", "search_toolkit"} & tools:
+        items = sorted(state.toolkit.values(), key=lambda t: int(t["item_id"][1:]))[-10:]
+        parts += ["", "# Toolkit (latest 10; search_toolkit for more)"]
+        parts += [f"- {t['item_id']} {t['name']}" + (f" ({t['file']})" if t["file"] else "") for t in items]             or ["(empty)"]
+
     actions = state.actions.get(agent_id, [])[-rt.digest_max_entries:] if rt.digest_max_entries else []
     parts += ["", "# Your recent actions (harness record, oldest first)"]
     if actions:
