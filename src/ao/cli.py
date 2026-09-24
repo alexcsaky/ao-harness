@@ -248,6 +248,14 @@ def cmd_email_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_docker_check(args: argparse.Namespace) -> int:
+    from ao.config import ContainerConfig
+    from ao.outside.docker_check import run_check
+
+    ok = run_check(ContainerConfig(), Path(args.work_dir), pull=not args.no_pull)
+    return 0 if ok else 1
+
+
 def cmd_boundary(args: argparse.Namespace) -> int:
     from ao.boundary import boundary_text
 
@@ -357,6 +365,11 @@ def build_parser() -> argparse.ArgumentParser:
     es.add_argument("--display-name", default="Operon")
     es.add_argument("--env-file", default=".env")
     es.set_defaults(func=cmd_email_setup)
+
+    dc = sub.add_parser("docker-check", help="prove the job-container isolation works (pulls pinned images)")
+    dc.add_argument("--work-dir", default="runs/_docker_check")
+    dc.add_argument("--no-pull", action="store_true", help="fail instead of pulling missing images")
+    dc.set_defaults(func=cmd_docker_check)
 
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
     bd.add_argument("run_dir")

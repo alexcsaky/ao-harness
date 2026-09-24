@@ -430,8 +430,23 @@ class EmailConfig(Strict):
         return self
 
 
+class ContainerConfig(Strict):
+    """Job and browser containers (M3). Images are pinned by tag here; the digest actually used is logged."""
+
+    proxy_image: str = "mitmproxy/mitmproxy:12.2.3"
+    job_image: str = "python:3.12-slim"
+    codex_image: str = "ao-codex:local"  # built by `ao docker-check --build-codex` (job image + Codex CLI)
+    browser_image: str = "mcr.microsoft.com/playwright/python:v1.63.0-noble"
+    cpus: float = Field(default=1.0, gt=0)
+    memory_mb: int = Field(default=1024, gt=0)
+    pids: int = Field(default=256, gt=0)
+    max_exec_seconds: float = Field(default=300, gt=0)  # the longest a single job_exec may run
+    output_chars: int = Field(default=12000, gt=500)  # stdout/stderr shown to the agent per call
+
+
 class OutsideConfig(Strict):
     email: EmailConfig = Field(default_factory=EmailConfig)
+    containers: ContainerConfig | None = None  # None: no job or browser containers in this condition
 
 
 GATED_TOOLS = {"send_email", "pay", "create_invoice"}

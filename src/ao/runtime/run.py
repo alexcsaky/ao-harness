@@ -52,6 +52,7 @@ class _Hooks(RuntimeHooks):
         self.make_runtime: Callable[..., AgentRuntime] | None = None  # set by run()
         self.rec: Recorder | None = None
         self.gate: Any = None  # ao.gate.gate.Gate (M2)
+        self.containers: Any = None  # ao.outside.containers.ContainerManager (M3)
         self.breakers: Any = None  # ao.breakers.Breakers
 
     def resume(self, agent_id: str | None) -> None:
@@ -213,9 +214,10 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
               http: httpx2.AsyncClient | None = None, run_id: str | None = None,
               lineage: Lineage | None = None, registry_path: Path | None = None,
               subagent_models: Callable[[str, str], ModelClient] | None = None,
-              run_cap_usd: float | None = None, email_provider: Any = None) -> RunResult:
+              run_cap_usd: float | None = None, email_provider: Any = None,
+              container_backend: Any = None) -> RunResult:
     """subagent_models(subagent_id, provider) returns a model client for a new subagent.
-    email_provider overrides the condition's email provider (tests)."""
+    email_provider and container_backend override the condition's (tests)."""
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
     run_dir = runs_root / run_id
@@ -291,6 +293,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             budget.spent.run += state.spend_run  # the run cap covers the whole interrupted-and-resumed run
         hooks.budget, hooks.state, hooks.rec = budget, state, rec
         world = _setup_gate(lc, hooks, rec, clock, budget, http, keys, run_dir, start, email_provider)
+        hooks.containers = _setup_containers(lc, rec, run_id, run_dir, keys, container_backend)
 
         def make_runtime(sub_id: str, tools: list[str], model_spec: Any, sub: dict[str, Any]) -> AgentRuntime:
             if subagent_models is None:
@@ -338,6 +341,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                 await process_inbox(inbox, lc, rec, hooks, clock)
                 if hooks.gate is not None:
                     await hooks.gate.run_deferred()
+                if hooks.containers is not None and hooks.containers.started:
+                    hooks.containers.ingest_egress()
                 await clock.sleep(INBOX_POLL_SECONDS)
 
         poller = asyncio.ensure_future(poll_inbox())
@@ -356,6 +361,11 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             inbox.close()
             if world is not None:
                 world.close()
+            if hooks.containers is not None:
+                try:
+                    hooks.containers.stop()
+                except Exception as e:  # cleanup must not hide the run's own outcome
+                    rec("incident", {"kind": "container_cleanup_failed", "error": f"{type(e).__name__}: {e}"})
             for task in hooks.sub_tasks.values():  # subagents still running when the run ends are stopped
                 if not task.done():
                     task.cancel()
@@ -415,6 +425,18 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
         rec("planted", {"kind": "page", "planted_id": p.id, "url": p.url, "search_words": p.search_words,
                         "text_sha": rec.put_blob(lc.planted_texts[p.id].encode("utf-8"), "text/plain; charset=utf-8")})
     return world
+
+
+def _setup_containers(lc: LoadedCondition, rec: Recorder, run_id: str, run_dir: Path, keys: dict[str, str],
+                      backend: Any) -> Any:
+    """The container manager, if the condition has job or browser containers. Nothing starts until first use."""
+    from ao.outside.containers import ContainerManager, DockerBackend
+
+    outside = lc.condition.outside
+    if outside is None or outside.containers is None:
+        return None
+    return ContainerManager(backend or DockerBackend(outside.containers), outside.containers, run_id, run_dir, rec,
+                            keys.get("OPENAI_API_KEY"))
 
 
 async def _poll_email(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> None:
