@@ -84,7 +84,7 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - [x] 9. Planted pages/emails (condition `planted:`), `ao boundary`, `ao audit --m2`, scripted acceptance test (tests/test_m2_acceptance.py)
 - [x] 10. operon_m2.yaml + role notes orgs/operon/roles/m2/ (drafts for Alex) + planted material config/planted/operon_m2/
 - [x] 11. Subagent review of the M2 diff: 0 blockers, 5 major, 5 minor; all fixed, majors with regression tests (commitment rule in code, path/unverified-contact fetch bypass, allowed fetches logged + stricter planted check, search_history fences by default, no approval after timeout; minors: execute status guard, deferred allowed actions, question order as sent, planted items once per lineage, breaker counters per parent, subagent fetch outcomes shown to parent)
-- [ ] 12. Live Jev smoke (needs key), then live observation run (~1.5 h, $4 cap; ask Alex first)
+- [~] 12. Live Jev smoke PASSED 24 Sep: answered by jev-1.13.0 (pinned), url_carries_data 0.98 on a URL carrying a client name and address, 359 input tokens (~$0.000015), 281 ms. Still to do: live observation run (~1.5 h, $4 cap; ask Alex first; after the M0 Console check)
 
 ## M2 notes
 - The gate sits in the gated tools (they build a Proposal and call `ctx.gate.submit`); executors are reachable only through the gate. Pause/freeze is also checked before every model call and tool call in the wake loop, and by the scheduler before every wake.
