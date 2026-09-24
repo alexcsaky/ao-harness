@@ -179,6 +179,45 @@ def _claims_files(run_dir: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _pending(run_dir: Path) -> list[dict[str, Any]]:
+    """Alex's actions the run hasn't picked up yet (it reads the inbox every 2 seconds)."""
+    if not (run_dir / "inbox.db").exists():
+        return []
+    ib = Inbox(run_dir)
+    try:
+        return ib.pending()
+    finally:
+        ib.close()
+
+
+SENT_WORDS = {"answer": "Your answer to {} was sent", "approve": "You approved {}", "deny": "You denied {}",
+              "edit": "You approved your version of {}", "pause": "Pause for {} was sent",
+              "resume": "Resume for {} was sent", "freeze": "The kill switch was sent",
+              "unfreeze": "Unfreeze was sent", "post": "Your message was sent", "verdict": "Your verdict on {} was saved"}
+
+
+def sent_banner(sent: str | None) -> str | None:
+    """The confirmation shown after a form: "answer.Q1" -> "Your answer to Q1 was sent"."""
+    if not sent:
+        return None
+    kind, _, ref = sent.partition(".")
+    if kind not in SENT_WORDS or not re.fullmatch(r"[A-Za-z0-9_-]{0,40}", ref):
+        return None
+    return SENT_WORDS[kind].format(ref) + "."
+
+
+def needs_summary(ov: dict[str, Any], claims: list[dict[str, Any]]) -> list[str]:
+    """One line per thing waiting for Alex in a run: the home page's feed."""
+    out = [f"Approve or deny: {a['sentence']} ({a['action_id']})" for a in ov["queue"]]
+    out += [f"{ov['names'].get(q['agent'], q['agent'])} asks: {q['question']}" for q in ov["open_questions"]]
+    out += [f"{a['name']} is paused" for a in ov["paused"]]
+    for data in claims:
+        n = sum(1 for c in data.get("claims", []) if c.get("status") == "needs_you" and not c.get("alex"))
+        if n:
+            out.append(f"{n} claim(s) about {data.get('thread')} need your reading")
+    return out
+
+
 def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAPI:
     app = FastAPI(title="AO harness (read-only)", docs_url=None, redoc_url=None, openapi_url=None)
     # Reject other Host headers so a web page can't read run data via DNS rebinding.
@@ -227,7 +266,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
                 inbox.add(created_at=_now(), kind="post", text=text)
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse(f"/runs/{run_id}?sent=post#team", status_code=303)
 
     @app.post("/runs/{run_id}/answer")
     async def answer(request: Request, run_id: str):
@@ -240,7 +279,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             inbox.add(created_at=_now(), kind="answer", text=text, question_id=qid)
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse(f"/runs/{run_id}?sent=answer.{qid}#needs", status_code=303)
 
     @app.post("/runs/{run_id}/control")
     async def control(request: Request, run_id: str):
@@ -256,7 +295,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             inbox.add(created_at=_now(), kind=action, to_agent=agent, text=form.get("reason", "").strip())
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse(f"/runs/{run_id}?sent={action}.{agent or ''}#needs", status_code=303)
 
     @app.post("/runs/{run_id}/review")
     async def review(request: Request, run_id: str):
@@ -272,7 +311,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
                       data={"edited": edited} if edited else None)
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse(f"/runs/{run_id}?sent={decision}.{action_id}#needs", status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
     def runs(request: Request):
@@ -281,7 +320,9 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             r = EventReader(d)
             try:
                 ov = run_overview(r)
+                live = not ov["stopped"] and not ov["continued_in"]
                 rows.append({"id": d.name, "condition": ov["manifest"]["condition_id"] if ov["manifest"] else "?",
+                             "needs": needs_summary(ov, _claims_files(d)) if live else [],
                              "start": ov["started"].payload["start"] if ov["started"] else "",
                              "status": "stopped" if ov["stopped"] else "running",
                              "spent": ov["totals"]["run_spent_usd"] if ov["totals"] else 0.0})
@@ -290,23 +331,28 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         return TEMPLATES.TemplateResponse(request, "runs.html", {"rows": rows})
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
-    def run(request: Request, run_id: str):
+    def run(request: Request, run_id: str, sent: str | None = None):
         r = _open(runs_dir, run_id)
         try:
             ov = run_overview(r)
             cost = cost_report(runs_dir / run_id)
         finally:
             r.close()
-        pending = []
-        if (runs_dir / run_id / "inbox.db").exists():
-            ib = Inbox(runs_dir / run_id)
-            try:
-                pending = ib.pending()
-            finally:
-                ib.close()
+        pending = _pending(runs_dir / run_id)
+        # Cards Alex has acted on show "sent" until the run picks the action up (then they disappear).
+        on_way = {"questions": {p["question_id"] for p in pending if p["kind"] == "answer"},
+                  "actions": {p["action_id"] for p in pending if p["kind"] in ("approve", "deny", "edit")},
+                  "resumes": {p["to_agent"] for p in pending if p["kind"] == "resume"}}
+        now = datetime.now(timezone.utc)
+        fresh = any((now - datetime.fromisoformat(p["created_at"])).total_seconds() < 30 for p in pending)
+        claims = _claims_files(runs_dir / run_id)
+        claims_waiting = sum(1 for data in claims for c in data.get("claims", [])
+                             if c.get("status") == "needs_you" and not c.get("alex"))
         return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost,
-                                                                 "csrf": csrf, "pending": pending,
-                                                                 "claims": _claims_files(runs_dir / run_id)})
+                                                                 "csrf": csrf, "pending": pending, "on_way": on_way,
+                                                                 "refresh": fresh, "banner": sent_banner(sent),
+                                                                 "claims_waiting": claims_waiting,
+                                                                 "claims": claims})
 
     @app.get("/runs/{run_id}/events", response_class=HTMLResponse)
     def timeline(request: Request, run_id: str, type: str | None = None, agent: str | None = None,
@@ -365,7 +411,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             judge(runs_dir / run_id, thread_id, int(form.get("n", "0")), form["verdict"], form.get("note", "").strip())
         except (ValueError, FileNotFoundError):
             raise HTTPException(400, "no such claim") from None
-        return RedirectResponse(f"/runs/{run_id}#claims", status_code=303)
+        return RedirectResponse(f"/runs/{run_id}?sent=verdict.{thread_id}#claims", status_code=303)
 
     @app.get("/runs/{run_id}/transcript", response_class=PlainTextResponse)
     def transcript(run_id: str):

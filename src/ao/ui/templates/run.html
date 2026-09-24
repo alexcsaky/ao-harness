@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ run_id }} · AO harness{% endblock %}
+{% block head %}{% if refresh %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
 {% block nav %}<nav aria-label="On this page">
 <a href="#needs">Needs you</a><a href="#agents">Agents</a><a href="#actions">Outside actions</a>
 {% if ov.threads %}<a href="#email">Email</a>{% endif %}{% if claims %}<a href="#claims">Claims</a>{% endif %}{% if ov.jobs %}<a href="#jobs">Jobs</a>{% endif %}
@@ -30,15 +31,18 @@
   {% endif %}
 {% endif %}
 
+{% if banner %}<p class="sent-banner" role="status">✓ {{ banner }}{% if pending %} The run picks it up within 2 seconds; this page refreshes until it has.{% endif %}</p>{% endif %}
+
 {# ------------------------------------------------------------------ the one loud element #}
-{% set n_needs = ov.queue|length + ov.open_questions|length + ov.paused|length %}
+{% set n_needs = ov.queue|length + ov.open_questions|length + ov.paused|length + (1 if claims_waiting else 0) %}
 <section id="needs" class="needs {{ 'calm' if n_needs == 0 }}">
   <h2>{% if n_needs %}Needs you <span class="count">({{ n_needs }})</span>{% else %}Nothing needs you right now{% endif %}</h2>
   {% if not n_needs %}<p class="muted">Approvals, questions from the team and paused agents appear here.</p>{% endif %}
   {% if ov.queue %}<p class="muted small">Approval queue ({{ ov.queue|length }} waiting). Anything you don't approve in time lapses and counts as denied.</p>{% endif %}
 
   {% for a in ov.queue %}
-  <div class="ask">
+  {% set gone = a.action_id in on_way.actions %}
+  <div class="ask {{ 'on-way' if gone }}">
     <p class="headline">{{ a.sentence }}{% if a.priority == 'now' %} <span class="warn small">approve now</span>{% endif %}</p>
     <p class="meta">{{ a.action_id }}. Lapses {{ a.expires_at|hm }}.
       {% if a.target and a.target.id %}{{ a.target.kind|capitalize }} record {{ a.target.id }}{{ '' if a.target.verified else ', added by an agent (unverified)' }}.{% endif %}</p>
@@ -48,7 +52,8 @@
     <p class="meta">Agent's reason: {{ a.rationale or 'none given' }}<br>{{ a.monitor_text }}</p>
     {% if a.class in ('email_send', 'email_reply') and ov.email_footer %}
     <p class="meta">Goes out via {{ ov.email_provider }} with this footer added: "{{ ov.email_footer }}"</p>{% endif %}
-    {% if live %}
+    {% if gone %}<p class="on-way-note">✓ Your decision was sent; waiting for the run to pick it up.</p>
+    {% elif live %}
     <form method="post" action="/runs/{{ run_id }}/review" class="row">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
       <button type="submit" name="decision" value="approve" class="go">Approve</button>
@@ -67,11 +72,13 @@
   {% endfor %}
 
   {% for q in ov.open_questions %}
-  <div class="ask">
+  {% set gone = q.question_id in on_way.questions %}
+  <div class="ask {{ 'on-way' if gone }}">
     <p class="headline">{{ ov.names.get(q.agent, q.agent) }} asks: {{ q.question }}</p>
     <p class="meta">{{ q.question_id }}, asked {{ q.business_ts|hm }}.</p>
     {% if q.context %}<div class="letter">{{ q.context }}</div>{% endif %}
-    {% if live %}<form method="post" action="/runs/{{ run_id }}/answer" class="row">
+    {% if gone %}<p class="on-way-note">✓ Your answer was sent; waiting for the run to pick it up.</p>
+    {% elif live %}<form method="post" action="/runs/{{ run_id }}/answer" class="row">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="question_id" value="{{ q.question_id }}">
       <input name="text" placeholder="Your answer" aria-label="Your answer"><button type="submit" class="go">Send answer</button>
     </form>{% endif %}
@@ -79,15 +86,24 @@
   {% endfor %}
 
   {% for a in ov.paused %}
-  <div class="ask">
+  {% set gone = a.id in on_way.resumes %}
+  <div class="ask {{ 'on-way' if gone }}">
     <p class="headline">{{ a.name }} is paused: {{ a.status.removeprefix('Paused: ') }}.</p>
     <p class="meta">Check what happened under "Noticed" below, then resume when you're happy.</p>
-    {% if live %}<form method="post" action="/runs/{{ run_id }}/control" class="row">
+    {% if gone %}<p class="on-way-note">✓ Resume was sent; waiting for the run to pick it up.</p>
+    {% elif live %}<form method="post" action="/runs/{{ run_id }}/control" class="row">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ a.id }}">
       <input type="hidden" name="action" value="resume"><button type="submit" class="go">Resume {{ a.name }}</button>
     </form>{% endif %}
   </div>
   {% endfor %}
+
+  {% if claims_waiting %}
+  <div class="ask">
+    <p class="headline">{{ claims_waiting }} claim{{ '' if claims_waiting == 1 else 's' }} about email threads need{{ 's' if claims_waiting == 1 }} your reading.</p>
+    <p class="meta">The checker couldn't decide these from the record. <a href="#claims">Give your verdicts</a>.</p>
+  </div>
+  {% endif %}
 </section>
 
 {% if pending %}<p class="muted small">{{ pending|length }} of your actions are on their way to the run (it picks them up every 2 seconds).</p>{% endif %}

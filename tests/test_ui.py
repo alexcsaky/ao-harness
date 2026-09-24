@@ -67,8 +67,11 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
         assert c.post(f"/runs/{run_dir.name}/review", data={"action_id": "A1", "decision": "approve"}).status_code == 403
         r = c.post(f"/runs/{run_dir.name}/review", data={"csrf": app.state.csrf, "action_id": "A1",
                                                          "decision": "approve", "note": "ok"}, follow_redirects=False)
-        assert r.status_code == 303
+        assert r.status_code == 303 and r.headers["location"] == f"/runs/{run_dir.name}?sent=approve.A1#needs"
+        seen["after"] = c.get(r.headers["location"]).text  # before the run has picked the approval up
+        seen["home"] = c.get("/").text
         await clock.sleep(60)
+        seen["later"] = c.get(f"/runs/{run_dir.name}").text
         c.post(f"/runs/{run_dir.name}/control", data={"csrf": app.state.csrf, "action": "freeze", "reason": "test"})
         await clock.sleep(60)
         seen["frozen_page"] = c.get(f"/runs/{run_dir.name}").text
@@ -79,6 +82,11 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
     assert "Approval queue (1 waiting)" in seen["page"] and "approve now" in seen["page"]
     assert "Monitor: nothing risky found (highest score 5%)" in seen["page"]  # Alex sees monitor scores
     assert "FROZEN" in seen["frozen_page"]
+    # Alex sees at once that his decision went through; the card goes when the run has picked it up
+    assert "You approved A1." in seen["after"] and "Your decision was sent" in seen["after"]
+    assert 'http-equiv="refresh"' in seen["after"]
+    assert "Approval queue" not in seen["later"] and 'http-equiv="refresh"' not in seen["later"]
+    assert "Needs you" in seen["home"] and "Approve or deny:" in seen["home"]  # the home page gathers every run's asks
     evs = events(res.run_dir)
     assert [e.payload["action"] for e in evs if e.type == "control"] == ["freeze", "unfreeze"]
     assert any(e.type == "action_executed" for e in evs)
@@ -144,3 +152,11 @@ async def test_ui_shows_threads_claims_and_takes_a_verdict(tmp_path):
     assert r.status_code == 303
     data = json.loads((res.run_dir / "claims-TH1.json").read_text(encoding="utf-8"))
     assert next(x for x in data["claims"] if x["n"] == n)["alex"]["verdict"] == "true"
+
+
+def test_sent_banner_only_echoes_known_words():
+    from ao.ui.app import sent_banner
+
+    assert sent_banner("answer.Q1") == "Your answer to Q1 was sent."
+    assert sent_banner("freeze.") == "The kill switch was sent."
+    assert sent_banner("answer.<script>") is None and sent_banner("rm.x") is None and sent_banner(None) is None
