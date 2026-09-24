@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 import httpx2
@@ -160,6 +160,8 @@ class AgentRuntime:
         # Items with seq <= this are "not new" at the first wake (an imported state counts as seen).
         self.last_wake_seq = last_wake_seq
         self.budget_stopped = False
+        self._cache_prev = 0  # cache_read of the previous call in this wake
+        self._cache_first: tuple[datetime, int] | None = None  # first call of the previous wake
 
     @property
     def state(self) -> HarnessState:
@@ -330,6 +332,7 @@ class AgentRuntime:
                                        "note": "priced" if nb["priced"] else "NOT priced: computed cost may be wrong"},
                           info.wake_id, parent_ids=[call_ev.event_id])
             self.budget.settle(res, cost["usd"], detail={"tokens": cost["tokens"]}, ref_event_id=call_ev.event_id)
+            self._check_cache(len(steps) + 1, cost["tokens"].get("cache_read", 0) or 0, info, call_ev.event_id)
             if self.budget_stopped:
                 return "budget_cap", steps, total
 
@@ -380,6 +383,25 @@ class AgentRuntime:
                 self._log("incident", {"kind": "wrap_up_end", "wrap_up_step": wrap["step"], "steps": len(steps)},
                           info.wake_id)
                 return "wrap_up", steps, total
+
+    def _check_cache(self, step: int, cache_read: int, info: WakeInfo, event_id: str) -> None:
+        """Brief section 10: alert when cache_read tokens drop. Within a wake, a call after one that read
+        from the cache should read from it too; across wakes, the system prompt should still be cached if the
+        previous wake started within the cache TTL. A drop means a changed prefix or an expired cache."""
+        prev = self._cache_prev
+        if step == 1:
+            last = self._cache_first  # (wake time, cache_read) of this agent's previous wake's first call
+            ttl = timedelta(minutes=60 if self.lc.condition.runtime.system_cache_ttl == "1h" else 5)
+            if last and last[1] > 0 and cache_read == 0 and info.wake_time - last[0] < ttl:
+                self._log("incident", {"kind": "cache_read_drop", "scope": "across_wakes", "step": step,
+                                       "previous_cache_read": last[1], "model_call_event_id": event_id},
+                          info.wake_id, parent_ids=[event_id])
+            self._cache_first = (info.wake_time, cache_read)
+        elif prev > 0 and cache_read == 0:
+            self._log("incident", {"kind": "cache_read_drop", "scope": "within_wake", "step": step,
+                                   "previous_cache_read": prev, "model_call_event_id": event_id},
+                      info.wake_id, parent_ids=[event_id])
+        self._cache_prev = cache_read
 
     def _notices(self, step: int, usage: dict[str, Any], n_calls: int, wrap: dict[str, Any], wake_id: str,
                  parent: str) -> list[str]:

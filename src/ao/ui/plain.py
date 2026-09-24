@@ -159,6 +159,8 @@ def event_sentence(e: Any, names: dict[str, str]) -> tuple[str, str]:
             "unparseable_response": f"{who}'s model sent a reply the harness couldn't read.",
             "run_aborted": "The run was stopped unexpectedly.",
             "nonstandard_pricing": "A model call used unusual pricing; check its cost.",
+            "cache_read_drop": f"{who}'s prompt cache stopped being used ({p.get('scope', '').replace('_', ' ')}), "
+                               "so calls cost more. A prompt or tool list may have changed.",
         }.get(k, f"{who}: {k}")
         tone = "quiet" if k in ("wrap_up_end", "wake_stopped") else "bad" if k in ("wake_crashed", "run_aborted") else "warn"
         return text, tone

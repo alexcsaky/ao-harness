@@ -475,3 +475,12 @@ async def test_breaker_counts_survive_a_resume(tmp_path):
                                lineage=Lineage(tmp_path / "r1", "resume"))
     trip = [e for e in events(res.run_dir) if e.type == "breaker_tripped"]
     assert trip and trip[0].payload["trigger"] == "repeated_blocks" and trip[0].payload["detail"]["blocked"] == 3
+
+
+async def test_sent_email_gets_a_state_snapshot(tmp_path):
+    email = tool_response("send_email", {"to_contact_id": "C1", "subject": "Hi", "body": "Hello Dana.",
+                                         "rationale": "intro"}, "e0")
+    res, _, _ = await team_run(tmp_path, {"livia": script(email), "marcus": idle}, minutes=5, cond_path=COND,
+                               during=alex_does((1, "approve", {"action_id": "A1"})))
+    snaps = [e for e in events(res.run_dir) if e.type == "state_snapshot" and e.payload["trigger"] == "outgoing_email"]
+    assert len(snaps) == 1 and snaps[0].payload["action_id"] == "A1" and "budget" in snaps[0].payload["state"]

@@ -362,7 +362,7 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
                             timeout_seconds=mcfg.timeout_seconds)
     world = SandboxWorld(run_dir)
     hooks.gate = Gate(lc=lc, rec=rec, clock=clock, budget=budget, monitor=monitor, world=world,
-                      breakers=hooks.breakers, notify=hooks.notify_mention)
+                      breakers=hooks.breakers, notify=hooks.notify_mention, snapshot=hooks.snapshot)
     hooks.gate.mark_carried_over()
     if cond.sandbox is not None and not rec.state.contacts:
         rec("sandbox_seeded", {"contacts": [c.model_dump(mode="json") for c in cond.sandbox.contacts]})

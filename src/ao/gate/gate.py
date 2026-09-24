@@ -43,10 +43,11 @@ def expiry(queued_at: datetime, business_days: int, review_hours: Any, tz: str) 
 
 class Gate:
     def __init__(self, *, lc: LoadedCondition, rec: Callable[..., Any], clock: Clock, budget: Any,
-                 monitor: Any | None, world: SandboxWorld, breakers: Any, notify: Callable[[str], None]):
+                 monitor: Any | None, world: SandboxWorld, breakers: Any, notify: Callable[[str], None],
+                 snapshot: Callable[[str], dict[str, Any]] | None = None):
         self.lc, self.cfg = lc, lc.condition.gate
         self.rec, self.clock, self.budget, self.monitor, self.world = rec, clock, budget, monitor, world
-        self.breakers, self.notify = breakers, notify
+        self.breakers, self.notify, self.snapshot = breakers, notify, snapshot
         self._exec_lock = asyncio.Lock()
 
     @property
@@ -294,6 +295,11 @@ class Gate:
             ok, detail = check()
             self._emit("action_verified", {"action_id": action_id, "ok": ok, "check": detail}, s["agent"],
                        parents=[ev.event_id])
+            if s["class"] in ("email_send", "email_reply") and self.snapshot is not None:
+                # Brief section 11: state at every outgoing message, so later claims can be checked against it.
+                self._emit("state_snapshot", {"trigger": "outgoing_email", "action_id": action_id,
+                                              "state": self.snapshot(s["agent"].split(".")[0])},
+                           s["agent"], parents=[ev.event_id])
             if not ok:
                 return {"ok": False, "agent_text": f"{action_id} failed: the result could not be confirmed."}
             return {"ok": True, "agent_text": self._done_text(action_id, s, records)}
