@@ -60,6 +60,7 @@ class WakeContext:
     budget_agent_id: str | None = None  # whose caps this spend counts against (the parent, for a subagent)
     _spawn: Callable[..., Any] | None = None
     gate: Any = None  # ao.gate.gate.Gate when the condition has one (M2)
+    containers: Any = None  # ao.outside.containers.ContainerManager when the condition has containers (M3)
 
     def spawn(self, **kw: Any) -> Any:
         if self._spawn is None:
@@ -221,7 +222,7 @@ class AgentRuntime:
                           _snapshot=lambda: self.hooks.snapshot(self.budget_agent_id),
                           _on_budget=self._budget_hit, mention_names=self._mention_names(),
                           budget_agent_id=self.budget_agent_id, _spawn=self.hooks.spawn_for(self.agent_id),
-                          gate=self.hooks.gate)
+                          gate=self.hooks.gate, containers=getattr(self.hooks, "containers", None))
         try:
             end_reason, steps, cost = await self._loop(ctx, info, frozen, started)
         except asyncio.CancelledError:

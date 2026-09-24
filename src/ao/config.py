@@ -55,6 +55,8 @@ KNOWN_TOOLS = {
     "send_email",
     "pay",
     "create_invoice",
+    # M3: a read-only browser, and client-job containers.
+    "browse",
 }
 
 # Outside-world action classes (M2). Every gated tool declares one.

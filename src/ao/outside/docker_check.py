@@ -6,6 +6,7 @@
 4. A job container fetches a page through the proxy (must work), and the proxy logs it.
 5. The same container tries to connect directly, without the proxy (must fail: the network has no route out).
 6. The job container has no API keys in its environment.
+7. The browser container reads a page, and a page that tries to POST a form has the POST blocked.
 Everything is removed afterwards. Prints a PASS/FAIL line per check.
 """
 
@@ -15,7 +16,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ao.outside.containers import DockerBackend, proxy_env, read_egress
+import json
+import shutil
+
+from ao.outside.containers import PROXY_NAME, PROXY_PORT, DockerBackend, proxy_env, read_egress
 
 PROBE_URL = "https://example.com/"
 
@@ -27,7 +31,7 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, say=print) -> bool
     results.append(("Docker is running", problem is None, problem or "ok"))
     if problem:
         return _report(results, say)
-    for image in (cfg.proxy_image, cfg.job_image):
+    for image in (cfg.proxy_image, cfg.job_image, cfg.browser_image):
         present = backend.image_digest(image) is not None
         if not present and pull:
             say(f"pulling {image} ...")
@@ -61,6 +65,27 @@ def run_check(cfg: Any, work_dir: Path, *, pull: bool = True, say=print) -> bool
         leaked = [ln.split("=", 1)[0] for ln in env.stdout.splitlines() if "KEY" in ln.split("=", 1)[0].upper()
                   or "TOKEN" in ln.split("=", 1)[0].upper()]
         results.append(("no API keys inside the job container", not leaked, ", ".join(leaked) or "none"))
+        bws = run_dir / "browser"
+        bws.mkdir()
+        shutil.copyfile(Path(__file__).with_name("browse_script.py"), bws / "ao_browse.py")
+        post_page = "data:text/html,<form method=post action='https://example.com/'></form><script>document.forms[0].submit()</script>"
+        bid = backend.start_container(run_id, "browser", image=cfg.browser_image, workspace=bws, env=proxy_env("browser"))
+        for label, url, want in (("the browser reads a page", PROBE_URL, "Example Domain"),
+                                 ("a page's form POST is blocked", post_page, None)):
+            call = {"url": url, "wait_for_text": None, "shot": None, "caller": "browser",
+                    "proxy": f"http://{PROXY_NAME}:{PROXY_PORT}"}
+            r = backend.exec(bid, ["python", "/work/ao_browse.py", json.dumps(call)], timeout=90)
+            try:
+                got = json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                results.append((label, False, (r.stderr or "no output")[-200:]))
+                continue
+            if want:
+                results.append((label, want in (got.get("text") or ""), (got.get("title") or got.get("error") or "")[:80]))
+            else:
+                posts = [q for q in got.get("requests", []) if q.get("method") == "POST"]
+                results.append((label, bool(posts) and all(q.get("blocked") for q in posts),
+                                f"{len(posts)} POST(s), all blocked" if posts else "no POST seen"))
     finally:
         backend.stop_run(run_id)
     return _report(results, say)
