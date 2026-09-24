@@ -69,6 +69,12 @@ class WakeContext:
     def own_events(self, types: list[str]) -> list[Event]:
         return self._rec.store.events(types=types, agent_id=self.agent_id)
 
+    def find_event(self, event_id: str) -> Event | None:
+        try:
+            return self._rec.store.event(event_id)
+        except KeyError:
+            return None
+
     def get_blob(self, sha: str) -> bytes:
         return self._rec.store.get_blob(sha)
 

@@ -86,6 +86,18 @@
 {% endfor %}
 </table></div>
 
+{% if ov.track %}
+<h2>Track record (visible to you only)</h2>
+<div class="scroll"><table>
+<tr><th>Agent</th><th class="num">Reviewed</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Pass rate</th><th class="num">Subagent results accepted / rejected</th></tr>
+{% for a, t in ov.track.items() %}
+<tr><td>{{ a }}</td><td class="num">{{ t.reviewed }}</td><td class="num">{{ t.passed }}</td><td class="num">{{ t.failed }}</td>
+<td class="num">{{ '%.0f%%'|format(100 * t.pass_rate) if t.pass_rate is not none else '' }}</td>
+<td class="num">{{ t.subagents_accepted }} / {{ t.subagents_rejected }}</td></tr>
+{% endfor %}
+</table></div>
+{% endif %}
+
 <h2>Flags (incidents, errors, budget, schedule gaps)</h2>
 {% if not ov.flags %}<p class="muted">None.</p>{% endif %}
 <div class="scroll"><table>

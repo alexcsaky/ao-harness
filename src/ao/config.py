@@ -46,6 +46,7 @@ KNOWN_TOOLS = {
     "review_subagent",
     "ask_alex",
     "propose_change",
+    "review_item",
     "sleep_until",
 }
 

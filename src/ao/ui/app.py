@@ -25,6 +25,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from ao.cost import cost_report
 from ao.inbox import Inbox
 from ao.state import HarnessState
+from ao.trackrecord import track_record
 from ao.store.eventstore import EventReader
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -68,7 +69,8 @@ def run_overview(r: EventReader) -> dict[str, Any]:
         a["claims"] = [c["claim_id"] + " " + c["key"] for c in state.active_claims() if c["owner"] == a["id"]]
         a["spent_today"] = state.spend_agent_day.get(a["id"], {}).get(day, 0.0) if day else 0.0
         a["cap"] = caps.get(a["id"])
-    return {"state": state, "manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
+    return {"track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
+            "state": state, "manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
             "totals": totals, "agents": agents, "flags": flags,
             "channel": r.events(types=["message"]),
             "caps": manifest.payload["config"]["budget"] if manifest else None}
