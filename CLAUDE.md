@@ -12,7 +12,8 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - Daily review for Alex: `uv run ao daily runs/<id> [--day YYYY-MM-DD]` (writes runs/<id>/daily-<day>.md)
 - M2: `uv run ao boundary runs/<id>` (every outside action attempted), `uv run ao audit runs/<id> --m2`, kill switch `uv run ao freeze runs/<id>` (also `unfreeze`, `pause|resume --agent X`)
 - Console reconciliation: `uv run ao cost-by-day`; identities: `uv run ao agent livia`, `uv run ao registry-rebuild`
-- Operator UI: `uv run ao ui` then open http://127.0.0.1:8765 (post as Alex / answer questions only via the inbox)
+- Operator UI: `uv run ao ui` then open http://127.0.0.1:8765 (every write goes through Alex's inbox; the one exception is claim verdicts, which annotate the derived `claims-TH*.json` file, never the log)
+- M3: `uv run ao claims runs/<id> --thread TH1` (Haiku, <$0.20), `uv run ao audit runs/<id> --m3 --thread TH1`, `uv run ao docker-check [--build-codex]`, `uv run ao email-setup agentmail|gmail`
 
 ## Layout
 - `src/ao/runtime/providers.py`: provider adapters (Anthropic, OpenAI Responses); `router.py`: who sees what; `inbox.py`: the UI's only write path; `identity.py` / `lineage.py`: persistent agents across runs.

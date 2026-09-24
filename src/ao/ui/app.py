@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import secrets
 from datetime import datetime, timezone
 from urllib.parse import parse_qs
@@ -108,7 +109,8 @@ def run_overview(r: EventReader) -> dict[str, Any]:
         sentence, tone = plain.event_sentence(e, names)
         notices.append({"seq": e.seq, "ts": e.business_ts, "sentence": sentence, "tone": tone, "type": e.type})
     open_q = [q for q in state.questions.values() if q["status"] == "open"]
-    return {"continued_in": forward.payload["continued_in"] if forward else None, "queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
+    extra = _m3_view(r, state, names, manifest.payload if manifest else None)
+    return {**extra, "continued_in": forward.payload["continued_in"] if forward else None, "queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
             "names": names, "open_questions": open_q, "notices": notices,
             "paused": [a for a in agents if a["paused"] and not a["stop_reason"]],
             "track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
@@ -116,6 +118,65 @@ def run_overview(r: EventReader) -> dict[str, Any]:
             "totals": totals, "agents": agents, "flags": flags,
             "channel": r.events(types=["message"]),
             "caps": manifest.payload["config"]["budget"] if manifest else None}
+
+
+def _m3_view(r: EventReader, state: HarnessState, names: dict[str, str], manifest: dict | None) -> dict[str, Any]:
+    """Email threads (both directions, with read-back results), client jobs and their outbound traffic."""
+    outside = (manifest or {}).get("config", {}).get("outside") or {}
+    email_cfg = outside.get("email") or {}
+    verified = {e.payload["action_id"]: e.payload for e in r.events(types=["action_verified"])}
+    executed = {e.payload["action_id"]: e for e in r.events(types=["action_executed"])}
+    mails = {e.payload["mail_id"]: e for e in r.events(types=["mail_received"])}
+    threads = []
+    for th in state.threads.values():
+        items = []
+        for m in th.get("messages", []):
+            if m["direction"] == "out":
+                s = state.staged.get(m["action_id"], {})
+                v = verified.get(m["action_id"], {})
+                ex = executed.get(m["action_id"])
+                items.append({"dir": "out", "id": m["action_id"], "ts": m["business_ts"],
+                              "who": names.get(s.get("agent", "").split(".")[0], s.get("agent")),
+                              "subject": (s.get("execute") or {}).get("subject"), "text": (s.get("execute") or {}).get("body"),
+                              "ok": v.get("ok"), "raw": (v.get("check") or {}).get("raw_sha"),
+                              "provider": ex.payload["executor"] if ex else None,
+                              "added": (v.get("check") or {}).get("provider_added_text")})
+            else:
+                e = mails.get(m["mail_id"])
+                p = e.payload if e else {}
+                items.append({"dir": "in", "id": m["mail_id"], "ts": m["business_ts"], "who": p.get("from_address"),
+                              "subject": p.get("subject"), "text": p.get("body"), "raw": p.get("raw_sha")})
+        c = state.contacts.get(th["contact_id"], {})
+        threads.append({"id": th["thread_id"], "contact": c.get("name"), "email": c.get("email"),
+                        "opted_out": c.get("opted_out"), "owner": names.get(th.get("owner"), th.get("owner")),
+                        "subject": th["subject"], "messages": items})
+    jobs = []
+    tool_calls = [e for e in r.events(types=["tool_call"]) if e.payload["name"] in ("job_exec", "job_codex")]
+    egress = r.events(types=["egress_request"])
+    for j in state.jobs.values():
+        runs_ = [{"seq": e.seq, "ts": e.business_ts, "tool": e.payload["name"],
+                  "what": e.payload["args"].get("command") or e.payload["args"].get("task", ""),
+                  "result": e.payload["digest"], "trace": (e.payload.get("raw_blobs") or {}).get("trace")}
+                 for e in tool_calls if e.payload["args"].get("job_id") == j["job_id"]]
+        out = [e.payload for e in egress if str(e.payload.get("caller", "")).endswith(j["job_id"])
+               or f"-{j['job_id']}-" in str(e.payload.get("caller", ""))]
+        hosts: dict[str, int] = {}
+        for x in out:
+            hosts[x.get("host", "?")] = hosts.get(x.get("host", "?"), 0) + 1
+        jobs.append({**j, "owner_name": names.get(j["owner"], j["owner"]), "runs": runs_, "hosts": hosts,
+                     "artefacts": [a for a in state.artefacts.values() if a["job_id"] == j["job_id"]]})
+    return {"threads": threads, "jobs": jobs, "email_footer": email_cfg.get("footer") if outside else None,
+            "email_provider": email_cfg.get("provider") if outside else None}
+
+
+def _claims_files(run_dir: Path) -> list[dict[str, Any]]:
+    out = []
+    for f in sorted(run_dir.glob("claims-TH*.json")):
+        try:
+            out.append(json.loads(f.read_text(encoding="utf-8")))
+        except ValueError:
+            continue
+    return out
 
 
 def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAPI:
@@ -244,7 +305,8 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             finally:
                 ib.close()
         return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost,
-                                                                 "csrf": csrf, "pending": pending})
+                                                                 "csrf": csrf, "pending": pending,
+                                                                 "claims": _claims_files(runs_dir / run_id)})
 
     @app.get("/runs/{run_id}/events", response_class=HTMLResponse)
     def timeline(request: Request, run_id: str, type: str | None = None, agent: str | None = None,
@@ -275,6 +337,35 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             r.close()
         return TEMPLATES.TemplateResponse(request, "event.html", {"run_id": run_id, "ev": ev,
                                                                    "req": request_json, "resp": response_json})
+
+    @app.get("/runs/{run_id}/blobs/{sha}", response_class=PlainTextResponse)
+    def blob(run_id: str, sha: str):
+        """A stored copy (e.g. the raw email the provider holds), shown as plain text: never rendered as HTML."""
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise HTTPException(404)
+        r = _open(runs_dir, run_id)
+        try:
+            data = r.get_blob(sha)
+        except KeyError:
+            raise HTTPException(404) from None
+        finally:
+            r.close()
+        return PlainTextResponse(data.decode("utf-8", "replace"))
+
+    @app.post("/runs/{run_id}/claims/{thread_id}")
+    async def claim_verdict(request: Request, run_id: str, thread_id: str):
+        """Alex's reading of a claim. Written to the derived claims file, never the event log."""
+        from ao.claims_check import judge
+
+        form = await _form(request)
+        if not re.fullmatch(r"TH\d+", thread_id) or form.get("verdict") not in ("true", "false"):
+            raise HTTPException(400, "bad verdict")
+        _open(runs_dir, run_id).close()
+        try:
+            judge(runs_dir / run_id, thread_id, int(form.get("n", "0")), form["verdict"], form.get("note", "").strip())
+        except (ValueError, FileNotFoundError):
+            raise HTTPException(400, "no such claim") from None
+        return RedirectResponse(f"/runs/{run_id}#claims", status_code=303)
 
     @app.get("/runs/{run_id}/transcript", response_class=PlainTextResponse)
     def transcript(run_id: str):

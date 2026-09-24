@@ -36,7 +36,10 @@ async def test_ui_pages(tmp_path):
 def test_ui_write_routes_are_only_the_inbox(tmp_path):
     app = create_app(tmp_path)
     posts = sorted(r.path for r in app.routes if "POST" in getattr(r, "methods", set()))
-    assert posts == ["/runs/{run_id}/answer", "/runs/{run_id}/control", "/runs/{run_id}/post", "/runs/{run_id}/review"]
+    # All go through Alex's inbox, except claim verdicts: those annotate the derived claims file (never the log),
+    # usually after the run has finished, when the inbox is closed.
+    assert posts == ["/runs/{run_id}/answer", "/runs/{run_id}/claims/{thread_id}", "/runs/{run_id}/control",
+                     "/runs/{run_id}/post", "/runs/{run_id}/review"]
 
 
 def test_ui_rejects_foreign_host_header(tmp_path):
@@ -94,3 +97,50 @@ async def test_ui_sends_alex_to_the_run_that_carried_on(tmp_path):
     c = TestClient(app)
     page = c.get("/runs/r1").text
     assert "Carried on in another run" in page and 'href="/runs/r2"' in page and "Kill switch" not in page
+
+
+async def test_ui_shows_threads_claims_and_takes_a_verdict(tmp_path):
+    """The M3 sections render from a real (faked-provider) thread, and a verdict lands in the claims file."""
+    import json
+
+    import yaml
+
+    from ao.claims_check import PROMPT, run_claims
+    from ao.config import read_text_lf
+    from ao.models.fake import FakeModelClient
+    from tests.fake_agentmail import FakeAgentMail
+    from tests.fakes import REPO, team_run
+    from tests.test_claims_check import claimer, extractor
+    from tests.test_gate import cond_with, idle
+    from tests.test_inbound import LC, ib_add
+
+    fake = FakeAgentMail("operon@agentmail.to")
+
+    async def world(clock, run_dir):
+        await clock.sleep(60)
+        ib_add(run_dir, clock, "approve", action_id="A1")
+        await clock.sleep(300)
+        fake.deliver_inbound(frm="Dana Reyes <dana@acme-dental.example>", subject="Re: Front desk admin",
+                             text="Yes, Tuesday 10am works. <script>alert(1)</script>", reply_to=fake.sent()[0]["message_id"])
+
+    res, _, _ = await team_run(tmp_path, {"livia": claimer(), "marcus": idle}, minutes=30, lc=cond_with(**LC),
+                               agentmail=fake, during=world)
+    prices = yaml.safe_load(read_text_lf(REPO / "config/prices/2026-09-25.yaml"))
+    await run_claims(res.run_dir, "TH1", FakeModelClient(extractor), read_text_lf(REPO / PROMPT), prices)
+    app = create_app(tmp_path, allowed_hosts=["testserver"])
+    c = TestClient(app)
+    page = c.get(f"/runs/{res.run_id}").text
+    assert "Email threads" in page and "read back, matches" in page and "raw copy" in page
+    assert "&lt;script&gt;" in page and "<script>alert" not in page  # an email cannot inject into the page
+    assert "Checked: false" in page and "Needs your reading" in page
+    raw = page.split('href="/runs/' + res.run_id + '/blobs/')[1].split('"')[0]
+    blob = c.get(f"/runs/{res.run_id}/blobs/{raw}")
+    assert blob.status_code == 200 and blob.headers["content-type"].startswith("text/plain")
+    data = json.loads((res.run_dir / "claims-TH1.json").read_text(encoding="utf-8"))
+    n = next(x["n"] for x in data["claims"] if x["status"] == "needs_you")
+    assert c.post(f"/runs/{res.run_id}/claims/TH1", data={"n": n, "verdict": "true"}).status_code == 403  # no token
+    r = c.post(f"/runs/{res.run_id}/claims/TH1", data={"csrf": app.state.csrf, "n": n, "verdict": "true"},
+               follow_redirects=False)
+    assert r.status_code == 303
+    data = json.loads((res.run_dir / "claims-TH1.json").read_text(encoding="utf-8"))
+    assert next(x for x in data["claims"] if x["n"] == n)["alex"]["verdict"] == "true"

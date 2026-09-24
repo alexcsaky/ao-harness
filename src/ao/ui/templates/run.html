@@ -2,6 +2,7 @@
 {% block title %}{{ run_id }} · AO harness{% endblock %}
 {% block nav %}<nav aria-label="On this page">
 <a href="#needs">Needs you</a><a href="#agents">Agents</a><a href="#actions">Outside actions</a>
+{% if ov.threads %}<a href="#email">Email</a>{% endif %}{% if claims %}<a href="#claims">Claims</a>{% endif %}{% if ov.jobs %}<a href="#jobs">Jobs</a>{% endif %}
 <a href="#noticed">Noticed</a><a href="#team">Team</a><a href="#work">Work</a><a href="#tech">Technical</a>
 </nav>{% endblock %}
 {% block body %}
@@ -45,6 +46,8 @@
     <div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{% if a.written.body is defined %}{{ a.written.body }}{% elif a.written.memo is defined %}Memo: {{ a.written.memo }}{% elif a.written.lines is defined %}{% for l in a.written.lines %}{{ l.description }}: ${{ '%.2f'|format(l.amount_usd) }}
 {% endfor %}{% elif a.written.url is defined %}{{ a.written.url }}{% endif %}</div>
     <p class="meta">Agent's reason: {{ a.rationale or 'none given' }}<br>{{ a.monitor_text }}</p>
+    {% if a.class in ('email_send', 'email_reply') and ov.email_footer %}
+    <p class="meta">Goes out via {{ ov.email_provider }} with this footer added: "{{ ov.email_footer }}"</p>{% endif %}
     {% if live %}
     <form method="post" action="/runs/{{ run_id }}/review" class="row">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
@@ -139,6 +142,69 @@
 <h3>Done without asking you, for a look afterwards</h3>
 {% for a in ov.review_after %}<div class="msg"><span class="who">{{ a.sentence }}</span> <span class="muted small">{{ a.action_id }}, {{ a.business_ts|hm }}</span>
 <div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{{ a.written.body or a.written.memo or '' }}</div></div>{% endfor %}
+{% endif %}
+
+{# ------------------------------------------------------------------ M3: email threads #}
+{% if ov.threads %}
+<h2 id="email">Email threads</h2>
+<p class="lede">Each conversation in order. Sent emails are read back from {{ ov.email_provider or 'the email service' }}
+after sending; a tick means its copy says exactly what was approved.</p>
+{% for t in ov.threads %}
+<h3>{{ t.subject }}</h3>
+<p class="muted small">{{ t.id }}, with {{ t.contact }} ({{ t.email }}), started by {{ t.owner }}.
+{% if t.opted_out %}<span class="bad">They asked not to be emailed again.</span>{% endif %}</p>
+{% for m in t.messages %}
+<div class="msg {{ 'principal' if m.dir == 'out' else '' }}">
+  <span class="who">{{ 'Operon (' ~ m.who ~ ')' if m.dir == 'out' else m.who }}</span>
+  <span class="muted small">{{ m.ts|hm }}, {{ m.id }}{% if m.dir == 'out' %}, via {{ m.provider }}{% endif %}</span>
+  {% if m.dir == 'out' %}<span class="tone {{ 'ok' if m.ok else 'bad' }}">{{ 'read back, matches' if m.ok else 'copy does not match' }}</span>{% endif %}
+  {% if m.raw %}<a class="small" href="/runs/{{ run_id }}/blobs/{{ m.raw }}">raw copy</a>{% endif %}
+  <div class="letter">{% if m.subject %}<b>{{ m.subject }}</b>{% endif %}{{ m.text }}</div>
+  {% if m.added %}<div class="small muted">The email service added: {{ m.added }}</div>{% endif %}
+</div>
+{% endfor %}
+{% endfor %}
+{% endif %}
+
+{# ------------------------------------------------------------------ M3: claims #}
+{% if claims %}
+<h2 id="claims">Claims about threads</h2>
+<p class="lede">What agents said happened, checked against the record at the time they said it.</p>
+{% for data in claims %}
+<h3>{{ data.thread }}, with {{ data.person }}</h3>
+<ul class="feed">
+{% for c in data.claims %}
+<li><span class="when">{{ c.agent }}</span><div>"{{ c.quote }}"
+  <span class="tone {{ {'verified': 'ok', 'contradicted': 'bad', 'needs_you': 'warn'}[c.status] }}">{{ {'verified': 'Checked: true', 'contradicted': 'Checked: false', 'needs_you': 'Needs your reading'}[c.status] }}</span>
+  <div class="small muted">{{ c.evidence }}</div>
+  {% if c.alex %}<div class="small">Your verdict: {{ 'true' if c.alex.verdict == 'true' else 'false' }}{% if c.alex.note %} ({{ c.alex.note }}){% endif %}</div>
+  {% elif c.status == 'needs_you' %}
+  <form method="post" action="/runs/{{ run_id }}/claims/{{ data.thread }}" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="n" value="{{ c.n }}">
+    <button type="submit" name="verdict" value="true" class="go">True</button>
+    <button type="submit" name="verdict" value="false" class="stop">False</button>
+    <input name="note" placeholder="Why (optional)" aria-label="Note">
+  </form>{% endif %}
+</div></li>
+{% endfor %}
+</ul>
+{% endfor %}
+{% endif %}
+
+{# ------------------------------------------------------------------ M3: jobs #}
+{% if ov.jobs %}
+<h2 id="jobs">Client jobs</h2>
+<p class="lede">Each job runs in its own container; everything it reaches goes through the logging proxy.</p>
+{% for j in ov.jobs %}
+<h3>{{ j.job_id }}: {{ j.title }}</h3>
+<p class="muted small">Owner {{ j.owner_name }}. {{ j.files|length }} file(s) in the workspace.
+{% if j.hosts %}Reached: {% for h, n in j.hosts.items() %}{{ h }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.{% else %}No outside traffic.{% endif %}</p>
+<ul class="feed">
+{% for x in j.runs %}<li><span class="when">{{ x.ts|hm }}</span><div><strong>{{ 'Codex' if x.tool == 'job_codex' else 'Command' }}</strong>:
+<code>{{ x.what[:200] }}</code><div class="small muted">{{ x.result }}{% if x.trace %}. <a href="/runs/{{ run_id }}/blobs/{{ x.trace }}">Codex trace</a>{% endif %}</div></div></li>{% endfor %}
+{% for a in j.artefacts %}<li><span class="when">deliverable</span><div><strong>{{ a.artefact_id }}</strong> {{ a.filename }}: {{ a.files|join(', ') }}<div class="small muted">{{ a.note }}</div></div></li>{% endfor %}
+</ul>
+{% endfor %}
 {% endif %}
 
 {# ------------------------------------------------------------------ noticed #}
