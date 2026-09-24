@@ -110,6 +110,7 @@ def outcome(s: dict[str, Any]) -> tuple[str, str]:
         "denied": ("You denied it" if s.get("reviewed_by") == "alex" else "Stopped at execution", "bad"),
         "expired": ("Lapsed: nobody approved it in time", "quiet"),
         "approved": ("Approved, waiting to run", "warn"),
+        "executing": ("Being sent (not yet confirmed)", "warn"),
         "allowed": ("Allowed", "ok"),
         "executed": ("Done" + (" after your approval" if s.get("reviewed_by") == "alex" else ""), "ok"),
         "failed": ("Ran but couldn't be confirmed", "bad"),

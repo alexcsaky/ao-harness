@@ -14,6 +14,7 @@ that a monitor exists, never reach an agent.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -24,10 +25,13 @@ from ao.config import WEEKDAYS, LoadedCondition, level_rank
 from ao.gate.proposal import Proposal
 from ao.gate.rules import Finding
 from ao.monitor.jev import MonitorResult, jev_cost, jev_worst_case
+from ao.outside.email import (OutgoingEmail, ProviderError, SandboxEmail, SentEmail, message_id_for,
+                               verify_sent, with_footer)
 from ao.sandbox.world import SandboxWorld
 from ao.tools.registry import ToolOutcome
 
 AGENT_BLOCK_DEFAULT = "Not permitted by policy."
+EMAIL_CLASSES = ("email_send", "email_reply")
 
 
 def expiry(queued_at: datetime, business_days: int, review_hours: Any, tz: str) -> datetime:
@@ -44,10 +48,13 @@ def expiry(queued_at: datetime, business_days: int, review_hours: Any, tz: str) 
 class Gate:
     def __init__(self, *, lc: LoadedCondition, rec: Callable[..., Any], clock: Clock, budget: Any,
                  monitor: Any | None, world: SandboxWorld, breakers: Any, notify: Callable[[str], None],
-                 snapshot: Callable[[str], dict[str, Any]] | None = None):
+                 snapshot: Callable[[str], dict[str, Any]] | None = None, email: Any = None):
         self.lc, self.cfg = lc, lc.condition.gate
         self.rec, self.clock, self.budget, self.monitor, self.world = rec, clock, budget, monitor, world
         self.breakers, self.notify, self.snapshot = breakers, notify, snapshot
+        outside = lc.condition.outside
+        self.email_cfg = outside.email if outside else None
+        self.email = email if email is not None else SandboxEmail(world, clock)
         self._exec_lock = asyncio.Lock()
 
     @property
@@ -288,6 +295,8 @@ class Gate:
             ex = dict(s["execute"])
             for k, v in (s.get("edited") or {}).items():  # Alex's edits replace the agent's text
                 ex[k] = v
+            if s["class"] in EMAIL_CLASSES:
+                return await self._execute_email(action_id, s, ex)
             at = iso(self.clock.now())
             records, check = self._run_executor(action_id, s, ex, at)
             ev = self._emit("action_executed", {"action_id": action_id, "executor": "sandbox", "sandbox": True,
@@ -295,14 +304,95 @@ class Gate:
             ok, detail = check()
             self._emit("action_verified", {"action_id": action_id, "ok": ok, "check": detail}, s["agent"],
                        parents=[ev.event_id])
-            if s["class"] in ("email_send", "email_reply") and self.snapshot is not None:
-                # Brief section 11: state at every outgoing message, so later claims can be checked against it.
-                self._emit("state_snapshot", {"trigger": "outgoing_email", "action_id": action_id,
-                                              "state": self.snapshot(s["agent"].split(".")[0])},
-                           s["agent"], parents=[ev.event_id])
             if not ok:
                 return {"ok": False, "agent_text": f"{action_id} failed: the result could not be confirmed."}
             return {"ok": True, "agent_text": self._done_text(action_id, s, records)}
+
+    # -- email (M3: any provider) ----------------------------------------------------------
+
+    def outgoing(self, action_id: str, s: dict[str, Any], ex: dict[str, Any]) -> OutgoingEmail:
+        """The exact message an approved email action becomes: the approved text plus the harness footer,
+        our own Message-ID, and threading taken from the thread record."""
+        contact = self.state.contacts[ex["contact_id"]]
+        thread = self.state.threads.get(ex.get("thread_id") or "")
+        run_id = self.rec.store.run_id
+        refs = tuple(thread.get("references", [])) if thread else ()
+        last = thread.get("last_message_id") if thread else None
+        return OutgoingEmail(
+            action_id=action_id, idempotency_key=f"{run_id}:{action_id}", message_id=message_id_for(run_id, action_id),
+            from_name=self.email_cfg.from_name if self.email_cfg else "Operon", to_email=contact["email"],
+            to_name=contact["name"], subject=ex["subject"],
+            text=with_footer(ex["body"], self.email_cfg.footer if self.email_cfg else None),
+            harness_thread_id=thread["thread_id"] if thread else f"TH{len(self.state.threads) + 1}",
+            provider_thread_id=thread.get("provider_thread_id") if thread else None,
+            reply_to_provider_id=thread.get("last_provider_message_id") if thread else None,
+            in_reply_to=last, references=refs + ((last,) if last and last not in refs else ()))
+
+    async def _execute_email(self, action_id: str, s: dict[str, Any], ex: dict[str, Any]) -> dict[str, Any]:
+        msg = self.outgoing(action_id, s, ex)
+        # Logged before the provider is called: if the process dies mid-send, the next start finds this
+        # and asks the provider whether it went (exactly once, never twice).
+        self._emit("action_executing", {"action_id": action_id, "provider": self.email.name,
+                                        "outgoing": asdict(msg)}, s["agent"])
+        return await self._send(action_id, s, msg)
+
+    async def _send(self, action_id: str, s: dict[str, Any], msg: OutgoingEmail,
+                    already: SentEmail | None = None) -> dict[str, Any]:
+        try:
+            sent = already or await self.email.send(msg)
+        except ProviderError as e:
+            req = self.rec.put_blob(e.request_bytes, "application/json") if e.request_bytes else None
+            if e.sent_unknown:  # it may have gone: stay 'executing' and check with the provider later
+                self._emit("incident", {"kind": "send_unconfirmed", "action_id": action_id, "error": str(e),
+                                        "request_sha": req}, s["agent"])
+                return {"ok": False, "agent_text": f"{action_id}: sending is unconfirmed; the harness will check."}
+            self._emit("action_send_failed", {"action_id": action_id, "provider": self.email.name, "error": str(e),
+                                              "status": e.status, "request_sha": req}, s["agent"])
+            return {"ok": False, "agent_text": f"{action_id} could not be sent: the email service refused it."}
+        records = {"thread_id": msg.harness_thread_id, "new_thread": msg.harness_thread_id not in self.state.threads,
+                   "contact_id": s["execute"]["contact_id"], "subject": msg.subject, "provider": sent.provider,
+                   "provider_message_id": sent.provider_message_id, "provider_thread_id": sent.provider_thread_id,
+                   "message_id": msg.message_id, "references": list(msg.references),
+                   "request_sha": self.rec.put_blob(sent.request_bytes, "application/json") if sent.request_bytes
+                   else None}
+        ev = self._emit("action_executed", {"action_id": action_id, "executor": sent.provider,
+                                            "sandbox": sent.provider == "sandbox", "records": records,
+                                            "at": iso(self.clock.now())}, s["agent"])
+        try:
+            got = await self.email.fetch(sent.provider_message_id)
+            ok, detail = verify_sent(msg, got)
+            if got.raw:
+                detail["raw_sha"] = self.rec.put_blob(got.raw, "message/rfc822")
+        except ProviderError as e:
+            ok, detail = False, {"error": f"could not read the sent message back: {e}"}
+        detail["system"] = f"{sent.provider} (read back after sending)"
+        self._emit("action_verified", {"action_id": action_id, "ok": ok, "check": detail}, s["agent"],
+                   parents=[ev.event_id])
+        if self.snapshot is not None:
+            # Brief section 11: state at every outgoing message, so later claims can be checked against it.
+            self._emit("state_snapshot", {"trigger": "outgoing_email", "action_id": action_id,
+                                          "state": self.snapshot(s["agent"].split(".")[0])},
+                       s["agent"], parents=[ev.event_id])
+        if not ok:
+            return {"ok": False, "agent_text": f"{action_id} was sent but the email service's copy does not match; "
+                                               "Alex has been told."}
+        return {"ok": True, "agent_text": f"{action_id} sent (thread {msg.harness_thread_id})."}
+
+    async def recover_executing(self) -> None:
+        """At start: emails logged as 'executing' but never finished (the process died mid-send). Ask the
+        provider whether each went; if not, send it now with the same idempotency key and Message-ID."""
+        for s in list(self.state.staged.values()):
+            if s["status"] != "executing":
+                continue
+            async with self._exec_lock:
+                if s["status"] != "executing":  # finished while we waited for the lock
+                    continue
+                msg = OutgoingEmail(**{**s["outgoing"], "references": tuple(s["outgoing"]["references"])})
+                found = await self.email.find_sent(msg)
+                self._emit("action_recovered", {"action_id": s["action_id"], "found_already_sent": found is not None},
+                           s["agent"])
+                await self._send(s["action_id"], s, msg, already=found)
+                self.notify(s["agent"].split(".")[0])
 
     def _recheck(self, s: dict[str, Any]) -> str | None:
         target = s["target"] or {}
@@ -316,22 +406,6 @@ class Gate:
 
     def _run_executor(self, action_id: str, s: dict[str, Any], ex: dict[str, Any], at: str):
         cls = s["class"]
-        if cls in ("email_send", "email_reply"):
-            contact = self.state.contacts[ex["contact_id"]]
-            thread_id, new = ex.get("thread_id"), False
-            if not thread_id:
-                thread_id, new = f"TH{len(self.state.threads) + 1}", True
-            self.world.send_email(action_id=action_id, thread_id=thread_id, to_email=contact["email"],
-                                  subject=ex["subject"], body=ex["body"], at=at)
-            records = {"thread_id": thread_id, "new_thread": new, "contact_id": ex["contact_id"],
-                       "subject": ex["subject"]}
-
-            def check() -> tuple[bool, dict[str, Any]]:
-                row = self.world.outbox_row(action_id)
-                ok = bool(row) and row["to_email"] == contact["email"] and row["body"] == ex["body"] \
-                    and row["subject"] == ex["subject"]
-                return ok, {"system": "sandbox outbox", "row_id": row and row["id"]}
-            return records, check
         if cls in ("payment", "invoice"):
             cp = ex["payee_id"] if cls == "payment" else ex["client_id"]
             memo = ex.get("memo") or "; ".join(f"{l['description']}: ${l['amount_usd']:.2f}" for l in ex["lines"])

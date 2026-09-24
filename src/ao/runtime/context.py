@@ -173,6 +173,7 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
 
 
 _STATUS_TEXT = {"queued": "awaiting approval", "approved": "approved, waiting to be carried out",
+                "executing": "being sent",
                 "executed": "approved and done", "denied": "denied", "expired": "lapsed: not approved in time "
                 "(counts as denied)", "failed": "approved but failed: the result could not be confirmed"}
 
@@ -192,7 +193,7 @@ def _gate_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, wake
     if {"send_email", "pay", "create_invoice"} & tools:
         mine = sorted((s for s in state.staged.values() if s["agent"] == agent_id and s["class"] != "risky_fetch"),
                       key=lambda s: int(s["action_id"][1:]))
-        show = [s for s in mine if s["status"] in ("queued", "approved")
+        show = [s for s in mine if s["status"] in ("queued", "approved", "executing")
                 or (s["reviewed_by"] is not None and s["updated_seq"] > wake.previous_wake_seq)]
         parts += ["", "# Your staged outside actions (open, or decided since your last wake)"]
         for s in show:

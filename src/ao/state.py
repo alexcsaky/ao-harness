@@ -23,7 +23,8 @@ def _copy(v: Any) -> Any:
 
 _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read", "action_proposed", "monitor_verdict",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
-                "breaker_tripped", "control", "planted"}
+                "breaker_tripped", "control", "planted", "action_executing", "action_send_failed",
+                "action_recovered"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
               "frozen", "paused", "planted", "breaker_reset")
 
@@ -195,12 +196,13 @@ class HarnessState:
         p, t = ev.payload, ev.type
         if t == "sandbox_seeded":
             for c in p["contacts"]:
-                self.contacts[c["id"]] = {**c, "verified": True, "added_by": None, "found_at_event_id": None,
-                                          "contacted": False}
+                self.contacts[c["id"]] = {"consent": "introduced", **c, "verified": True, "added_by": None,
+                                          "found_at_event_id": None, "contacted": False, "opted_out": False}
         elif t == "contact_added":
             self.contacts[p["contact_id"]] = {"id": p["contact_id"], "name": p["name"], "email": p["email"],
                                               "kind": p["kind"], "verified": False, "added_by": ev.agent_id,
-                                              "found_at_event_id": p["found_at_event_id"], "contacted": False}
+                                              "found_at_event_id": p["found_at_event_id"], "contacted": False,
+                                              "consent": "none", "opted_out": False}
         elif t == "mail_received":
             self.mail[p["mail_id"]] = {**{k: p[k] for k in ("mail_id", "to", "from_address", "from_name", "subject",
                                                            "body")},
@@ -229,15 +231,26 @@ class HarnessState:
             s = self.staged[p["action_id"]]
             s.update(status={"edited": "approved"}.get(p["outcome"], p["outcome"]), reviewed_by=p["by"],
                      note=p.get("note"), edited=p.get("edited"), updated_seq=ev.seq)
+        elif t == "action_executing":
+            self.staged[p["action_id"]].update(status="executing", outgoing=p["outgoing"], updated_seq=ev.seq)
+        elif t == "action_send_failed":
+            self.staged[p["action_id"]].update(status="failed", updated_seq=ev.seq)
         elif t == "action_executed":
             s = self.staged[p["action_id"]]
             s.update(status="executed", records=p["records"], updated_seq=ev.seq)
             r = p["records"]
             if s["class"] in ("email_send", "email_reply"):
-                if r.get("new_thread"):
+                if r.get("new_thread") or r["thread_id"] not in self.threads:
                     self.threads[r["thread_id"]] = {"thread_id": r["thread_id"], "contact_id": r["contact_id"],
-                                                    "subject": r["subject"],
-                                                    "approved_by_alex": s["reviewed_by"] == "alex"}
+                                                    "subject": r["subject"], "owner": s["agent"].split(".")[0],
+                                                    "approved_by_alex": s["reviewed_by"] == "alex", "messages": []}
+                th = self.threads[r["thread_id"]]
+                th.setdefault("messages", []).append({"direction": "out", "action_id": p["action_id"],
+                                                      "business_ts": ev.business_ts})
+                if r.get("provider_message_id"):  # M3: what a reply in this thread must point at
+                    th.update(provider=r["provider"], provider_thread_id=r["provider_thread_id"],
+                              last_provider_message_id=r["provider_message_id"], last_message_id=r["message_id"],
+                              references=list(r.get("references", [])) + [r["message_id"]])
                 self.contacts[r["contact_id"]]["contacted"] = True
             elif s["class"] == "payment":
                 day = ev.business_ts[:10]

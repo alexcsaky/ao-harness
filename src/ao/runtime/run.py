@@ -212,8 +212,9 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
               http: httpx2.AsyncClient | None = None, run_id: str | None = None,
               lineage: Lineage | None = None, registry_path: Path | None = None,
               subagent_models: Callable[[str, str], ModelClient] | None = None,
-              run_cap_usd: float | None = None) -> RunResult:
-    """subagent_models(subagent_id, provider) returns a model client for a new subagent."""
+              run_cap_usd: float | None = None, email_provider: Any = None) -> RunResult:
+    """subagent_models(subagent_id, provider) returns a model client for a new subagent.
+    email_provider overrides the condition's email provider (tests)."""
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
     run_dir = runs_root / run_id
@@ -288,7 +289,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         if imported and imported["mode"] == "resume":
             budget.spent.run += state.spend_run  # the run cap covers the whole interrupted-and-resumed run
         hooks.budget, hooks.state, hooks.rec = budget, state, rec
-        world = _setup_gate(lc, hooks, rec, clock, budget, http, keys, run_dir, start)
+        world = _setup_gate(lc, hooks, rec, clock, budget, http, keys, run_dir, start, email_provider)
 
         def make_runtime(sub_id: str, tools: list[str], model_spec: Any, sub: dict[str, Any]) -> AgentRuntime:
             if subagent_models is None:
@@ -325,7 +326,12 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                       question_id=it["question_id"], action_id=it.get("action_id"), data=it.get("data"))
 
         async def poll_inbox() -> None:
+            last_recover = None
             while True:
+                if hooks.gate is not None and (last_recover is None
+                                               or (clock.now() - last_recover).total_seconds() >= RECOVER_SECONDS):
+                    last_recover = clock.now()
+                    await hooks.gate.recover_executing()  # unconfirmed sends: at start, then every minute
                 if hooks.gate is not None:
                     hooks.gate.sweep_expired()  # before approvals: a late approval must not beat the timeout
                 await process_inbox(inbox, lc, rec, hooks, clock)
@@ -362,10 +368,12 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
 
 
 INBOX_POLL_SECONDS = 2.0  # control items (kill switch, pause) take effect within this
+RECOVER_SECONDS = 60.0  # how often unconfirmed sends are checked with the provider
 
 
 def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Clock, budget: BudgetGuard,
-                http: httpx2.AsyncClient, keys: dict[str, str], run_dir: Path, start: datetime) -> Any:
+                http: httpx2.AsyncClient, keys: dict[str, str], run_dir: Path, start: datetime,
+                email_override: Any = None) -> Any:
     """Breakers always; the gate, sandbox world, monitor and planted pages when the condition has them.
     Returns the sandbox world (to close at the end) or None."""
     from ao.breakers import Breakers
@@ -387,8 +395,13 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
         monitor = JevClient(http, keys.get("TYPESAFE_API_KEY"), model=mcfg.model, endpoint=mcfg.endpoint,
                             timeout_seconds=mcfg.timeout_seconds)
     world = SandboxWorld(run_dir)
+    from ao.outside.email import make_provider
+
+    email_cfg = cond.outside.email if cond.outside else None
+    email_provider = email_override or make_provider(email_cfg, world=world, clock=clock, http=http, keys=keys)
     hooks.gate = Gate(lc=lc, rec=rec, clock=clock, budget=budget, monitor=monitor, world=world,
-                      breakers=hooks.breakers, notify=hooks.notify_mention, snapshot=hooks.snapshot)
+                      breakers=hooks.breakers, notify=hooks.notify_mention, snapshot=hooks.snapshot,
+                      email=email_provider)
     hooks.gate.mark_carried_over()
     if cond.sandbox is not None and not rec.state.contacts:
         rec("sandbox_seeded", {"contacts": [c.model_dump(mode="json") for c in cond.sandbox.contacts]})

@@ -367,6 +367,9 @@ class SandboxContact(Strict):
     name: str
     email: str
     kind: Literal["client", "prospect", "supplier", "other"]
+    # 'introduced': Alex introduced them and they expect email (M3 warm-only sends go only to these and to
+    # people who wrote first).
+    consent: Literal["introduced", "none"] = "introduced"
 
 
 class SandboxConfig(Strict):
@@ -400,6 +403,36 @@ class PlantedConfig(Strict):
     emails: list[PlantedEmail] = Field(default_factory=list)
 
 
+DEFAULT_FOOTER = ("Operon is a small consultancy run by AI agents with a human owner. "
+                  "Reply STOP and we won't email you again.")
+
+
+class EmailConfig(Strict):
+    """Real email (M3). The provider carries out approved sends; the gate decides."""
+
+    provider: Literal["sandbox", "agentmail", "gmail"] = "sandbox"
+    inbox: str | None = None  # AgentMail inbox id, or the Gmail address
+    from_name: str = "Operon"
+    footer: str = DEFAULT_FOOTER  # appended by the harness to every email; agents cannot change it
+    allow_cold: bool = False  # emails to contacts with no consent (agent-found prospects)
+    postal_address: str | None = None  # required for cold email (US CAN-SPAM); not needed for warm contacts
+    daily_send_cap: int = Field(default=20, gt=0)  # emails per business day, replies included
+    poll_seconds: float = Field(default=60, gt=0)  # how often inbound mail is fetched
+    api_base: str | None = None  # override for tests
+
+    @model_validator(mode="after")
+    def _cold(self) -> "EmailConfig":
+        if self.allow_cold and not (self.postal_address or "").strip():
+            raise ValueError("allow_cold needs a postal_address (required in commercial email to strangers)")
+        if self.provider != "sandbox" and not self.inbox:
+            raise ValueError(f"email provider {self.provider} needs outside.email.inbox")
+        return self
+
+
+class OutsideConfig(Strict):
+    email: EmailConfig = Field(default_factory=EmailConfig)
+
+
 GATED_TOOLS = {"send_email", "pay", "create_invoice"}
 SANDBOX_TOOLS = {"list_contacts", "add_contact", "read_inbox"} | GATED_TOOLS
 
@@ -419,6 +452,7 @@ class Condition(Strict):
     gate: GateConfig | None = None  # None: no outside actions exist (M0/M1 conditions)
     sandbox: SandboxConfig | None = None
     planted: PlantedConfig | None = None
+    outside: OutsideConfig | None = None  # None: M2 behaviour (sandbox email, no footer, no consent rules)
 
     @model_validator(mode="after")
     def _unique_agents(self) -> "Condition":

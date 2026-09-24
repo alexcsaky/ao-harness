@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS outbox (
   to_email  TEXT NOT NULL,
   subject   TEXT NOT NULL,
   body      TEXT NOT NULL,
-  at        TEXT NOT NULL
+  at        TEXT NOT NULL,
+  message_id  TEXT,
+  in_reply_to TEXT
 );
 CREATE TABLE IF NOT EXISTS ledger (
   id              INTEGER PRIMARY KEY,
@@ -40,13 +42,19 @@ class SandboxWorld:
         self.path = Path(run_dir) / "sandbox.db"
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.executescript(SCHEMA)
+        have = {r[1] for r in self._conn.execute("PRAGMA table_info(outbox)")}
+        for col in ("message_id", "in_reply_to"):  # sandbox files written before M3
+            if col not in have:
+                self._conn.execute(f"ALTER TABLE outbox ADD COLUMN {col} TEXT")
 
     def close(self) -> None:
         self._conn.close()
 
-    def send_email(self, *, action_id: str, thread_id: str, to_email: str, subject: str, body: str, at: str) -> int:
-        cur = self._conn.execute("INSERT INTO outbox(action_id, thread_id, to_email, subject, body, at) "
-                                 "VALUES (?,?,?,?,?,?)", (action_id, thread_id, to_email, subject, body, at))
+    def send_email(self, *, action_id: str, thread_id: str, to_email: str, subject: str, body: str, at: str,
+                   message_id: str | None = None, in_reply_to: str | None = None) -> int:
+        cur = self._conn.execute("INSERT INTO outbox(action_id, thread_id, to_email, subject, body, at, message_id, "
+                                 "in_reply_to) VALUES (?,?,?,?,?,?,?,?)",
+                                 (action_id, thread_id, to_email, subject, body, at, message_id, in_reply_to))
         return int(cur.lastrowid)
 
     def post_ledger(self, *, action_id: str, kind: str, counterparty_id: str, amount_usd: float, memo: str,
@@ -56,7 +64,7 @@ class SandboxWorld:
         return int(cur.lastrowid)
 
     def outbox_row(self, action_id: str) -> dict[str, Any] | None:
-        cols = ("id", "action_id", "thread_id", "to_email", "subject", "body", "at")
+        cols = ("id", "action_id", "thread_id", "to_email", "subject", "body", "at", "message_id", "in_reply_to")
         r = self._conn.execute(f"SELECT {', '.join(cols)} FROM outbox WHERE action_id = ?", (action_id,)).fetchone()
         return dict(zip(cols, r)) if r else None
 
