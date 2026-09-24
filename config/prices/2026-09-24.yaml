@@ -1,0 +1,44 @@
+# Own price table. Applied to every call's reported usage.
+# Model rates are USD per million tokens, copied from
+# https://platform.claude.com/docs/en/about-claude/pricing on 2026-09-23.
+# Tool rates from brief.md (Exa pricing checked 23 Sep 2026).
+# 2026-09-24: adds openai/gpt-6-astra (https://developers.openai.com/api/docs/models/gpt-6-astra, fetched 2026-09-23).
+version: "2026-09-24"
+models:
+  anthropic/claude-opus-5-5:
+    input: 4.00
+    cache_write_5m: 5.00
+    cache_write_1h: 8.00
+    cache_read: 0.20
+    output: 20.00
+  anthropic/claude-sonnet-5:
+    input: 2.00
+    cache_write_5m: 2.50
+    cache_write_1h: 4.00
+    cache_read: 0.20
+    output: 10.00
+  anthropic/claude-haiku-4-5:
+    input: 1.00
+    cache_write_5m: 1.25
+    cache_write_1h: 2.00
+    cache_read: 0.10
+    output: 5.00
+  openai/gpt-6-astra:
+    input: 10.00
+    cache_write: 12.50
+    cache_read: 1.00
+    output: 50.00
+    # Prompts over 272K input tokens: 2x input and cache rates, 1.5x output, for the whole request.
+    long_context_threshold: 272000
+    long_context_input_multiplier: 2.0
+    long_context_output_multiplier: 1.5
+tools:
+  # Exa reports its own charge per request (costDollars); these are used for
+  # the pre-call reservation and as a cross-check.
+  exa/search:
+    per_request: 0.007
+    per_content_page: 0.001
+  exa/contents:
+    per_page: 0.001
+  jina/reader:
+    per_request: 0.0

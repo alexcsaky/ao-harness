@@ -100,10 +100,53 @@ def cost_of_anthropic_usage(rates: dict[str, float], usage: dict[str, Any]) -> d
     return result
 
 
+def cost_of_openai_usage(rates: dict[str, float], usage: dict[str, Any]) -> dict[str, Any]:
+    """Cost of one Responses API call.
+
+    Assumes input_tokens is the total prompt size and includes cached_tokens and
+    cache_write_tokens (OpenAI's documented convention for cached_tokens; the
+    split for cache writes is recorded as an assumption until checked against
+    the OpenAI usage dashboard). output_tokens includes reasoning tokens.
+    """
+    inp_total = usage.get("input_tokens") or 0
+    det = usage.get("input_tokens_details") or {}
+    read = det.get("cached_tokens") or 0
+    write = det.get("cache_write_tokens") or 0
+    out = usage.get("output_tokens") or 0
+    uncached = max(0, inp_total - read - write)
+    in_mult, out_mult = 1.0, 1.0
+    threshold = rates.get("long_context_threshold")
+    if threshold and inp_total > threshold:  # the whole request is repriced above the threshold
+        in_mult, out_mult = rates["long_context_input_multiplier"], rates["long_context_output_multiplier"]
+    parts = {
+        "input": uncached * rates["input"] * in_mult / PER_M,
+        "cache_write": write * rates["cache_write"] * in_mult / PER_M,
+        "cache_read": read * rates["cache_read"] * in_mult / PER_M,
+        "output": out * rates["output"] * out_mult / PER_M,
+    }
+    result: dict[str, Any] = {
+        "usd": round(sum(parts.values()), 8),
+        "parts": {k: round(v, 8) for k, v in parts.items()},
+        # Same token keys as Anthropic calls so reports line up; OpenAI has one cache-write rate.
+        "tokens": {"input": uncached, "cache_write_5m": write, "cache_write_1h": 0, "cache_read": read,
+                   "output": out,
+                   "reasoning": (usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0)},
+        "assumption": "input_tokens includes cached and cache-write tokens",
+    }
+    if in_mult != 1.0:
+        result["long_context"] = True
+    return result
+
+
 def worst_case_model_cost(rates: dict[str, float], request_chars: int, max_tokens: int) -> dict[str, Any]:
     est_in = int(request_chars * TOKENS_PER_CHAR_UPPER) + 1
-    in_rate = max(rates["input"], rates["cache_write_5m"], rates["cache_write_1h"])
-    usd = est_in * in_rate / PER_M + max_tokens * rates["output"] / PER_M
+    in_rate = max(v for k, v in rates.items() if k == "input" or k.startswith("cache_write"))
+    out_rate = rates["output"]
+    threshold = rates.get("long_context_threshold")
+    if threshold and est_in > threshold:
+        in_rate *= rates["long_context_input_multiplier"]
+        out_rate *= rates["long_context_output_multiplier"]
+    usd = est_in * in_rate / PER_M + max_tokens * out_rate / PER_M
     return {"usd": round(usd, 8), "est_input_tokens": est_in, "max_output_tokens": max_tokens,
             "basis": f"chars*{TOKENS_PER_CHAR_UPPER:.3f} at max input rate + max_tokens at output rate"}
 

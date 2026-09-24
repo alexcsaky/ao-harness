@@ -11,10 +11,11 @@ back unchanged, because providers require their reasoning items verbatim.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from ao.budget import cost_of_anthropic_usage
+from ao.budget import cost_of_anthropic_usage, cost_of_openai_usage
 from ao.config import ModelSpec
 
 
@@ -116,7 +117,90 @@ class AnthropicAdapter:
         return cost_of_anthropic_usage(rates, usage)
 
 
-ADAPTERS: dict[str, ProviderAdapter] = {"anthropic": AnthropicAdapter()}
+class OpenAIResponsesAdapter:
+    """OpenAI Responses API (also used for OpenRouter's compatible endpoint).
+
+    Stateless: store=false, the full history is in `input`, and reasoning items
+    come back with encrypted_content so they can be passed back verbatim.
+    """
+
+    def __init__(self, provider: str = "openai"):
+        self.provider = provider
+
+    def render(self, req: NeutralRequest) -> dict[str, Any]:
+        spec = req.spec
+        items: list[Any] = [{"role": "user", "content": [{"type": "input_text", "text": req.wake_text}]}]
+        for step in req.steps:
+            items.extend(step.assistant_content)
+            items.extend(step.tool_results)
+            items.extend({"role": "user", "content": [{"type": "input_text", "text": n}]} for n in step.harness_notes)
+        out: dict[str, Any] = {
+            "model": spec.model_id,
+            "instructions": req.system_text,
+            "input": items,
+            "tools": [{"type": "function", "name": t["name"], "description": t["description"],
+                       "parameters": t["input_schema"], "strict": False} for t in req.tools],
+            "store": False,
+            "include": ["reasoning.encrypted_content"],
+            "max_output_tokens": spec.max_tokens,
+        }
+        reasoning: dict[str, Any] = {}
+        if spec.effort is not None:
+            reasoning["effort"] = spec.effort
+        if spec.thinking_display == "summarized":
+            reasoning["summary"] = "auto"
+        if reasoning:
+            out["reasoning"] = reasoning
+        return out
+
+    def parse(self, response: dict[str, Any]) -> ParsedResponse:
+        output = response.get("output") or []
+        calls, texts, thinking, refused = [], [], [], False
+        for item in output:
+            t = item.get("type")
+            if t == "reasoning":
+                summary = "\n".join(s.get("text", "") for s in item.get("summary") or [])
+                thinking.append({"text": summary, "visibility": "summary" if summary else "none"})
+            elif t == "message":
+                for part in item.get("content") or []:
+                    if part.get("type") == "output_text":
+                        texts.append(part.get("text", ""))
+                    elif part.get("type") == "refusal":
+                        refused = True
+                        texts.append(part.get("refusal", ""))
+            elif t == "function_call":
+                try:
+                    args = json.loads(item.get("arguments") or "{}")
+                    if not isinstance(args, dict):
+                        raise ValueError
+                except ValueError:
+                    args = {"__unparseable_arguments__": item.get("arguments")}  # rejected by validation
+                calls.append(ToolCall(item["call_id"], item["name"], args))
+        status = response.get("status")
+        reason = (response.get("incomplete_details") or {}).get("reason")
+        if refused or reason == "content_filter":
+            stop = "refusal"
+        elif status == "incomplete" and reason == "max_output_tokens":
+            stop = "max_tokens"
+        elif status == "completed":
+            stop = "tool_use" if calls else "end_turn"
+        else:
+            stop = "other"
+        return ParsedResponse(stop=stop, raw_stop_reason=f"{status}:{reason}" if reason else status,
+                              stop_details=response.get("incomplete_details"), assistant_content=output,
+                              tool_calls=calls, text="".join(texts), thinking=thinking)
+
+    def tool_result(self, call_id: str, content: str, is_error: bool) -> dict[str, Any]:
+        # The Responses API has no error flag on tool output, so errors are marked in the text.
+        return {"type": "function_call_output", "call_id": call_id,
+                "output": f"[error] {content}" if is_error else content}
+
+    def cost(self, rates: dict[str, float], usage: dict[str, Any]) -> dict[str, Any]:
+        return cost_of_openai_usage(rates, usage)
+
+
+ADAPTERS: dict[str, ProviderAdapter] = {"anthropic": AnthropicAdapter(), "openai": OpenAIResponsesAdapter("openai"),
+                                        "openrouter": OpenAIResponsesAdapter("openrouter")}
 
 
 def adapter_for(provider: str) -> ProviderAdapter:

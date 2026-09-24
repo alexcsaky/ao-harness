@@ -45,4 +45,26 @@ class FakeModelClient:
         return ModelResult(response=json.loads(body), response_bytes=body,
                            attempts=[WireAttempt(request_bytes=canonical_bytes(request), status=200)],
                            request_id=f"req_fake_{n}", latency_ms=5, usage=resp.get("usage", {}),
-                           stop_reason=resp.get("stop_reason"), model=resp.get("model"))
+                           stop_reason=resp.get("stop_reason") or resp.get("status"), model=resp.get("model"))
+
+
+def oa_text_response(text: str, usage: dict | None = None) -> dict[str, Any]:
+    """OpenAI Responses-API-shaped final answer."""
+    return {"id": "resp_fake", "object": "response", "status": "completed", "model": "fake-openai",
+            "output": [{"id": "rs_1", "type": "reasoning", "summary": [{"type": "summary_text", "text": "brief"}],
+                        "encrypted_content": "enc=="},
+                       {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": text, "annotations": []}]}],
+            "usage": usage or {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 1000,
+                                                                                "cache_write_tokens": 0},
+                               "output_tokens": 50, "output_tokens_details": {"reasoning_tokens": 30}}}
+
+
+def oa_tool_response(name: str, args: dict, call_id: str = "call_1", usage: dict | None = None) -> dict[str, Any]:
+    return {"id": "resp_fake", "object": "response", "status": "completed", "model": "fake-openai",
+            "output": [{"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "enc=="},
+                       {"id": "fc_1", "type": "function_call", "status": "completed", "call_id": call_id,
+                        "name": name, "arguments": json.dumps(args)}],
+            "usage": usage or {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 0,
+                                                                                "cache_write_tokens": 1100},
+                               "output_tokens": 40, "output_tokens_details": {"reasoning_tokens": 20}}}

@@ -44,13 +44,10 @@ def cmd_run(args: argparse.Namespace) -> int:
               "needs Alex's approval. Re-run with --approved-over-5 once approved.")
         return 2
     keys = load_keys(Path(args.env_file))
-    models = {}
+    key_for = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     for a in cond.agents:
-        if a.model.provider != "anthropic":
-            print(f"Refusing: agent {a.id} uses provider {a.model.provider}, which is a stub in milestone 0.")
-            return 2
-        if "ANTHROPIC_API_KEY" not in keys:
-            print("Refusing: ANTHROPIC_API_KEY is not set in .env.")
+        if key_for[a.model.provider] not in keys:
+            print(f"Refusing: agent {a.id} uses {a.model.provider}, but {key_for[a.model.provider]} is not set in .env.")
             return 2
     print(f"condition:   {cond.condition_id}  (config hash {lc.config_hash[:16]})")
     for a in cond.agents:
@@ -74,7 +71,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
 
     async def go():
-        clients = {a.id: AnthropicClient(api_key=keys["ANTHROPIC_API_KEY"]) for a in cond.agents}
+        from ao.models.openai_client import OpenAICompatibleClient
+
+        def client_for(provider: str):
+            if provider == "anthropic":
+                return AnthropicClient(api_key=keys["ANTHROPIC_API_KEY"])
+            return OpenAICompatibleClient(provider, api_key=keys[key_for[provider]])
+
+        clients = {a.id: client_for(a.model.provider) for a in cond.agents}
         try:
             return await run(lc, runs_root=Path(args.runs_dir), duration=args.duration, clock=RealClock(),
                              models=clients, keys=keys, ignore_hours=args.ignore_hours, lineage=lineage,
