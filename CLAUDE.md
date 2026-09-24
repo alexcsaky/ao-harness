@@ -42,6 +42,6 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - Changing tool descriptions/schemas or `context.py` changes what agents see: old runs then report "code drift" in reconstruct (expected).
 - Windows: `zoneinfo` needs `tzdata` (pinned). `.gitattributes` forces LF so prompt hashes match everywhere.
 - Edit code with the Edit/Write tools; Python-in-bash heredocs mangle `\n` escapes.
-- Run tests with `set -o pipefail` before `&& git commit` so a failing test blocks the commit.
+- Before committing, run the tests and check the exit code explicitly: `uv run pytest -q > /tmp/pt.txt 2>&1; rc=$?; tail -1 /tmp/pt.txt; [ $rc -eq 0 ] && git commit ...` (a `set -o pipefail && pytest | tail && git commit` chain once let a failing test through).
 - Keys live in `.env` only (git-ignored). Never print them; tests must not assert on dicts that could hold real keys.
 - Ask Alex before: >$5 API spend in one run, anything destructive, anything contacting the outside world.
