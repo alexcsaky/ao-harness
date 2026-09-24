@@ -159,7 +159,7 @@ class Gate:
             "action_id": action_id, "provider": "typesafe", "model_requested": mcfg.model,
             "model_answered": res.model_answered if res else None, "usable": usable, "error": error,
             "notes": res.notes if res else [],
-            "state": state, "question_order": list(qs), "questions": {qid: q.model_dump() for qid, q in qs.items()},
+            "state": state, "question_order": sorted(qs),  # as sent: canonical JSON sorts keys "questions": {qid: q.model_dump() for qid, q in qs.items()},
             "answers": answers, "raw_answers": res.raw_answers if res else {}, "usage": res.usage if res else {},
             "cost_usd": cost, "latency_ms": res.latency_ms if res else 0, "status": res.status if res else None,
             "request_sha": req_sha, "response_sha": resp_sha}, agent_id, wake_id, parents=[parent])
@@ -213,6 +213,9 @@ class Gate:
         s = self.state.staged.get(action_id)
         if s is None or s["status"] != "queued":
             return "ignored"
+        if s["expires_at"] and self.clock.now() >= datetime.fromisoformat(s["expires_at"]):
+            self.sweep_expired()  # timeouts count as denial, even if an approval arrives afterwards
+            return "expired"
         if outcome == "edited":
             edited = {k: v for k, v in (edited or {}).items() if k in s["written"] and isinstance(v, str)}
             if not edited:
@@ -241,18 +244,37 @@ class Gate:
                 out.append(s["action_id"])
         return out
 
-    async def run_deferred(self) -> None:
-        """Approved actions held back by a freeze run once the freeze lifts."""
+    def mark_carried_over(self) -> None:
+        """At run start: approved actions a previous run did not get to execute (e.g. it crashed) wait for the
+        normal deferred path instead of being lost."""
         for s in list(self.state.staged.values()):
-            if s["status"] == "approved" and s.get("deferred") and not self.state.blocked(s["agent"]):
+            if s["status"] == "approved" and not s.get("deferred"):
+                self._emit("action_deferred", {"action_id": s["action_id"], "reason": "carried over unexecuted"},
+                           s["agent"])
+
+    async def run_deferred(self) -> None:
+        """Allowed or approved actions held back by a freeze or pause run once it lifts."""
+        for s in list(self.state.staged.values()):
+            if s["status"] in ("approved", "allowed") and s.get("deferred") and not self.state.blocked(s["agent"]):
                 await self.execute(s["action_id"])
                 self.notify(s["agent"].split(".")[0])
+
+    def record_fetch(self, agent_id: str, wake_id: str | None, action_id: str, url: str, *, reached: bool,
+                     attempts: list[dict[str, str]]) -> None:
+        """An allowed risky fetch is carried out by fetch_page itself; it is logged like any executed action."""
+        ev = self._emit("action_executed", {"action_id": action_id, "executor": "fetch_page", "sandbox": False,
+                                            "records": {"url": url}, "at": iso(self.clock.now())}, agent_id, wake_id)
+        self._emit("action_verified", {"action_id": action_id, "ok": reached,
+                                       "check": {"system": "fetch providers", "attempts": attempts}},
+                   agent_id, wake_id, parents=[ev.event_id])
 
     # -- execution --------------------------------------------------------------
 
     async def execute(self, action_id: str) -> dict[str, Any]:
         async with self._exec_lock:  # writes to the outside world happen one at a time
             s = self.state.staged[action_id]
+            if s["status"] not in ("allowed", "approved"):  # never twice, never after a denial or expiry
+                return {"ok": False, "agent_text": f"{action_id} was not carried out ({s['status']})."}
             blocked = self.state.blocked(s["agent"])
             if blocked:
                 self._emit("action_deferred", {"action_id": action_id, "reason": blocked}, s["agent"])

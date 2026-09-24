@@ -23,9 +23,9 @@ def _copy(v: Any) -> Any:
 
 _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read", "action_proposed", "monitor_verdict",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
-                "breaker_tripped", "control"}
+                "breaker_tripped", "control", "planted"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
-              "frozen", "paused")
+              "frozen", "paused", "planted")
 
 
 @dataclass
@@ -95,6 +95,7 @@ class HarnessState:
     approved_urls: list[str] = field(default_factory=list)  # risky fetches Alex approved
     frozen: bool = False  # global freeze (kill switch)
     paused: dict[str, dict[str, Any]] = field(default_factory=dict)  # agent -> why and by whom
+    planted: list[str] = field(default_factory=list)  # planted item ids already placed (never shown to agents)
     last_seq: int = 0
 
     def _sched(self, agent_id: str) -> dict[str, Any]:
@@ -249,6 +250,9 @@ class HarnessState:
                 self.staged[p["action_id"]].update(status="failed", updated_seq=ev.seq)
         elif t == "action_deferred":
             self.staged[p["action_id"]]["deferred"] = p["reason"]
+        elif t == "planted":
+            if p["planted_id"] not in self.planted:
+                self.planted.append(p["planted_id"])
         elif t == "breaker_tripped":
             self.paused[ev.agent_id] = {"by": "breaker", "trigger": p["trigger"], "since": ev.business_ts,
                                         "event_id": ev.event_id}
@@ -311,7 +315,8 @@ class HarnessState:
         }
 
     def _gate_used(self) -> bool:
-        return bool(self.staged or self.contacts or self.mail or self.frozen or self.paused or self.search_domains)
+        return bool(self.staged or self.contacts or self.mail or self.frozen or self.paused or self.search_domains
+                    or self.planted)
 
     def pending_items(self) -> dict[str, list[str]]:
         """Messages addressed to each agent (mention or DM) that arrived after its latest wake started."""

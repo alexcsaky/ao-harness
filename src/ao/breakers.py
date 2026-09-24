@@ -53,6 +53,7 @@ class Breakers:
     def observe_gate(self, agent_id: str, decision: str, spike: float) -> None:
         if self.cfg is None:
             return
+        agent_id = agent_id.split(".")[0]  # a subagent's attempts count towards its parent
         now, c = self.clock.now(), self.cfg
         a = self._attempts.setdefault(agent_id, deque())
         a.append(now)
@@ -71,6 +72,7 @@ class Breakers:
     def observe_spend(self, agent_id: str | None, usd: float) -> None:
         if self.cfg is None or agent_id is None or usd <= 0:
             return
+        agent_id = agent_id.split(".")[0]
         now = self.clock.now()
         q = self._spend.setdefault(agent_id, deque())
         q.append((now, usd))

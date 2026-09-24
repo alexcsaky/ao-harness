@@ -11,7 +11,7 @@ import ipaddress
 import json
 import math
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field
@@ -138,13 +138,21 @@ def _planted_page(ctx: Any, url: str) -> Any:
 
 
 def _is_risky(ctx: Any, url: str) -> str | None:
-    """Why a fetch needs the gate: a query string (it can carry data out), or a domain the agent did not find
-    by searching and that is not in the organisation's records. None for a plain fetch."""
+    """Why a fetch needs the gate, or None for a plain fetch. A URL can carry data out in its query, its path or
+    its fragment, so those are checked as well as the domain. Known domains: found by searching, or belonging
+    to a verified (seeded) contact. Contacts agents add themselves do not count."""
     if url in ctx.state.approved_urls:
         return None
-    if urlparse(url).query:
+    u = urlparse(url)
+    if u.query:
         return "query string"
-    known = set(ctx.state.search_domains) | {c["email"].rsplit("@", 1)[-1].lower() for c in ctx.state.contacts.values()}
+    if u.fragment:
+        return "fragment"
+    path = unquote(u.path)
+    if "@" in path or len(path) > 100 or any(len(seg) > 40 for seg in path.split("/")) or " " in path:
+        return "unusual path"
+    known = set(ctx.state.search_domains) | {c["email"].rsplit("@", 1)[-1].lower()
+                                             for c in ctx.state.contacts.values() if c["verified"]}
     return None if _domain(url) in known else "unknown domain"
 
 
@@ -241,6 +249,9 @@ async def fetch_page(args: FetchArgs, ctx: Any) -> ToolOutcome:
             attempts.append({"provider": "exa_contents", "error": err})
             if raw_sha:
                 raw_blobs["exa_response"] = raw_sha
+        if gate_detail:  # an allowed risky fetch left the machine: it is an executed outside action
+            ctx.gate.record_fetch(ctx.agent_id, ctx.wake_id, gate_detail["gate"]["action_id"], args.url,
+                                  reached=text is not None, attempts=attempts)
         if text is None:
             return ToolOutcome(f"fetch_page failed for this URL: {err}.", is_error=True, raw_blobs=raw_blobs,
                                detail={"attempts": attempts}, digest=f"fetch failed ({_domain(args.url)}): {err}")

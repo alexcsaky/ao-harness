@@ -14,7 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from ao.tools.fence import fence
 from ao.tools.registry import Tool, ToolOutcome
 
-EXTERNAL_PROVIDERS = {"exa", "jina", "exa_contents"}
+# Tools whose results the harness writes itself. Every other tool's result may carry third-party text
+# (web pages, inbound email, files or contact names copied from the web), so its snippets are fenced.
+HARNESS_WRITTEN = {"memory_view", "memory_write", "memory_replace", "post_message", "send_dm", "claim",
+                   "renew_claim", "release_claim", "list_claims", "log_work", "update_work", "add_toolkit_item",
+                   "sleep_until", "spawn_subagent", "review_subagent", "ask_alex", "propose_change", "review_item",
+                   "send_email", "pay", "create_invoice"}
 SNIPPET = 300
 
 
@@ -39,7 +44,7 @@ async def search_history(args: HistoryArgs, ctx: Any) -> ToolOutcome:
         score = sum(w in text.lower() for w in words)
         if score:
             snip = _snippet(text, words)
-            if p.get("provider") in EXTERNAL_PROVIDERS:
+            if p["name"] not in HARNESS_WRITTEN:
                 snip = fence(snip, source=f"your earlier {p['name']} result", event_id=ev.event_id)
             hits.append((score, f"[{ev.business_ts[:16]}] {p['name']} (event {ev.event_id}):\n{snip}"))
     for m in ctx.state.visible_channel(ctx.agent_id, 10_000) + ctx.state.visible_dms(ctx.agent_id, 10_000):

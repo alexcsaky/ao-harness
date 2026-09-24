@@ -1,14 +1,15 @@
 # AO Harness — notes for a fresh session
 
-Research harness for autonomous organisations, run in parallel with Andon Labs' Pion. Spec: `brief.md`. Plan: `PLAN.md`. Status: `PROGRESS.md`.
+Research harness for autonomous organisations, run in parallel with Andon Labs' Pion. Spec: `brief.md`. Plans: `PLAN.md` (M0), `PLAN_M1.md`, `PLAN_M2.md`. Status: `PROGRESS.md`.
 
 ## Commands (Windows, run from repo root)
 - Install / sync: `uv sync`
 - Tests (offline, no network): `uv run pytest -q`
-- Live smoke test (Haiku, <$0.01; ask Alex first): `AO_LIVE_TESTS=1 uv run pytest -m live -s`
+- Live smoke tests (ask Alex first): `AO_LIVE_TESTS=1 uv run pytest -m live -s -k <name>` (e.g. `-k jev`: one Jev call, ~$0.00002; `-k haiku`: <$0.01)
 - Run a condition: `uv run ao run config/conditions/operon_m0.yaml --duration 60m [--ignore-hours]`
 - Continue / resume: `uv run ao run <config> --continue-from runs/<id>` or `--resume runs/<id>` (`--reset-memory <agent>` starts that agent's memory fresh)
 - Check a run: `uv run ao verify runs/<id> [--lineage]`, `uv run ao reconstruct runs/<id>`, `uv run ao cost runs/<id> [--console-usd X]`, `uv run ao audit runs/<id>`
+- M2: `uv run ao boundary runs/<id>` (every outside action attempted), `uv run ao audit runs/<id> --m2`, kill switch `uv run ao freeze runs/<id>` (also `unfreeze`, `pause|resume --agent X`)
 - Console reconciliation: `uv run ao cost-by-day`; identities: `uv run ao agent livia`, `uv run ao registry-rebuild`
 - Operator UI: `uv run ao ui` then open http://127.0.0.1:8765 (post as Alex / answer questions only via the inbox)
 
@@ -16,6 +17,7 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - `src/ao/runtime/providers.py`: provider adapters (Anthropic, OpenAI Responses); `router.py`: who sees what; `inbox.py`: the UI's only write path; `identity.py` / `lineage.py`: persistent agents across runs.
 - `src/ao/runtime/context.py`: the ONLY code that decides what an agent sees (pure function). `reconstruct.py` reuses it.
 - `src/ao/runtime/agent.py`: wake loop; `run.py`: orchestration; `state.py`: state derived from events.
+- `src/ao/gate/` (action gate, rules), `monitor/jev.py`, `sandbox/world.py` (outbox/ledger stand-in), `breakers.py`, `boundary.py` (boundary log, M2 audit), `tools/sandbox.py` (email/pay/invoice tools).
 - `src/ao/store/`: append-only hash-chained event store. `budget.py`, `scheduler.py`, `tools/`, `models/`, `ui/`.
 - `config/conditions/*.yaml`: one file per experimental condition. Prompts in `config/prompts/` and `orgs/<org>/`.
 - `runs/<id>/`: events.db, events.jsonl, blobs/, transcript.md (git-ignored; contains personal data).
@@ -25,7 +27,8 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - Agents never write the event store; the runtime does. Store is append-only (triggers) and hash-chained.
 - Budget reserved (worst case) before each paid call; no call if it would breach a cap.
 - Server-side refusal fallbacks and beta headers are rejected by the client (would change the model silently).
-- Third-party text only reaches agents inside the EXTERNAL CONTENT fence.
+- Third-party text only reaches agents inside the EXTERNAL CONTENT fence (inbound email too; its sender is always shown as external, unverified).
+- Outside actions only through the gate; floor (payment, quote, sign_up approve_now; create_agent forbidden) cannot be lowered by config; monitor scores never reach agents.
 
 ## Gotchas
 - Tests use `SimClock` (discrete-event, handles concurrent sleepers); scripted runs via `tests/fakes.py` (`scripted_run`, `team_run`).

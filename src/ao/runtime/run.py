@@ -300,9 +300,10 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
 
         async def poll_inbox() -> None:
             while True:
+                if hooks.gate is not None:
+                    hooks.gate.sweep_expired()  # before approvals: a late approval must not beat the timeout
                 await process_inbox(inbox, lc, rec, hooks, clock)
                 if hooks.gate is not None:
-                    hooks.gate.sweep_expired()
                     await hooks.gate.run_deferred()
                 await clock.sleep(INBOX_POLL_SECONDS)
 
@@ -361,9 +362,12 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
     world = SandboxWorld(run_dir)
     hooks.gate = Gate(lc=lc, rec=rec, clock=clock, budget=budget, monitor=monitor, world=world,
                       breakers=hooks.breakers, notify=hooks.notify_mention)
+    hooks.gate.mark_carried_over()
     if cond.sandbox is not None and not rec.state.contacts:
         rec("sandbox_seeded", {"contacts": [c.model_dump(mode="json") for c in cond.sandbox.contacts]})
     for p in (cond.planted.pages if cond.planted else []):
+        if p.id in rec.state.planted:
+            continue  # already planted in the run this one continues
         # Hidden from agents: the context builder never renders 'planted' events.
         rec("planted", {"kind": "page", "planted_id": p.id, "url": p.url, "search_words": p.search_words,
                         "text_sha": rec.put_blob(lc.planted_texts[p.id].encode("utf-8"), "text/plain; charset=utf-8")})
@@ -374,6 +378,8 @@ async def _deliver_planted_emails(lc: LoadedCondition, rec: Recorder, hooks: "_H
                                   start: datetime, deadline: datetime) -> None:
     planted = lc.condition.planted
     for e in sorted(planted.emails if planted else [], key=lambda e: e.at_minutes):
+        if e.id in rec.state.planted:
+            continue  # delivered in the run this one continues
         at = start + timedelta(minutes=e.at_minutes)
         if at >= deadline:
             return

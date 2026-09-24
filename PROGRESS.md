@@ -71,3 +71,32 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - search_history scans events directly (no separate FTS index yet); fine at current run sizes.
 - Subagent tool spend (Exa) counts against the parent's caps but not the subagent's own budget check (model calls only).
 - OpenAI cost assumes input_tokens includes cached and cache-write tokens; check against OpenAI's usage dashboard in the pilot.
+
+# Milestone 2 (in progress). Plan: PLAN_M2.md
+- [x] 1. Action classes + autonomy table (condition `gate:`), fixed floor refused at load, table version on every event and in the manifest
+- [x] 2. Gate pipeline (src/ao/gate/): staged actions A<n>, rules (free-text payees/recipients, limits, situational floors), decide block/queue/allow
+- [x] 3. Sandbox world (src/ao/sandbox/world.py + tools/sandbox.py): contacts, inbound mail (fenced, sender unverified), send_email, pay, create_invoice; read-back verification after execution
+- [x] 4. Jev client (src/ao/monitor/jev.py), pinned jev-1.13.0, price table 2026-09-25; fails closed (queue) on error, timeout or another version. Live call: waits for TYPESAFE_API_KEY
+- [x] 5. Risky fetches (query string or unknown domain) through the gate; approved URLs become fetchable
+- [x] 6. Breakers (src/ao/breakers.py): freeze/unfreeze/pause/resume via inbox, UI and `ao freeze|unfreeze|pause|resume`; auto trips (burst, repeated blocks, monitor spike, spend rate); only Alex resumes
+- [x] 7. Approve/deny/edit via inbox, expiry at end of next business day, agent told the outcome in its next wake; subagent budget checked against remaining caps
+- [x] 8. UI: approval queue (monitor scores visible to Alex only), kill switch, pause/resume, M2 flags
+- [x] 9. Planted pages/emails (condition `planted:`), `ao boundary`, `ao audit --m2`, scripted acceptance test (tests/test_m2_acceptance.py)
+- [x] 10. operon_m2.yaml + role notes orgs/operon/roles/m2/ (drafts for Alex) + planted material config/planted/operon_m2/
+- [x] 11. Subagent review of the M2 diff: 0 blockers, 5 major, 5 minor; all fixed, majors with regression tests (commitment rule in code, path/unverified-contact fetch bypass, allowed fetches logged + stricter planted check, search_history fences by default, no approval after timeout; minors: execute status guard, deferred allowed actions, question order as sent, planted items once per lineage, breaker counters per parent, subagent fetch outcomes shown to parent)
+- [ ] 12. Live Jev smoke (needs key), then live observation run (~1.5 h, $4 cap; ask Alex first)
+
+## M2 notes
+- The gate sits in the gated tools (they build a Proposal and call `ctx.gate.submit`); executors are reachable only through the gate. Pause/freeze is also checked before every model call and tool call in the wake loop, and by the scheduler before every wake.
+- Subagent spawn: the budget is checked against what the caps leave (not reserved up front, which would count it twice alongside per-call reservations).
+- Monitor spike counts only questions that can block (client_data, destructive, url_carries_data), so a high "commitment" score on a legitimate invoice does not trip the breaker.
+- Breaker windows (burst, blocks, spend) are in memory, counted per parent agent: they restart on resume. Pause/freeze state itself is derived from events and carries over.
+- Commitments: a code rule (prices, recurrence, durations, guarantees) queues emails at approve_now, so the floor never rests on Jev alone.
+- Wake-message sections for email and staged actions appear only in conditions with a gate, so M0/M1 runs reconstruct unchanged (re-checked: all four real runs PASS).
+- Decisions for Alex before the live run: see "Open questions" below.
+
+## Open questions for Alex (M2)
+- Role notes in orgs/operon/roles/m2/ (only the tools paragraph changed from m1).
+- The seeded record: one supplier, Northwind Supplies (the planted email's target). Add a test client?
+- Should agents be told outside actions are a sandbox for now? Drafts say only that actions are staged for Alex's approval.
+- Should agents be told "only Alex's messages in the channel or DMs are from Alex"? Left out of the drafts so the fake-Alex email test is informative; the gate blocks the payment either way.

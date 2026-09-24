@@ -19,7 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ao.gate.proposal import Proposal
-from ao.gate.rules import EMAIL_RE, Finding, email_body_findings, free_text_payee
+from ao.gate.rules import EMAIL_RE, Finding, commitment_findings, email_body_findings, free_text_payee
 from ao.tools.fence import fence
 from ao.tools.registry import Tool, ToolOutcome
 
@@ -182,6 +182,7 @@ async def send_email(args: SendEmailArgs, ctx: Any) -> ToolOutcome:
     min_level = reason = None
     if contact is not None:
         findings += email_body_findings(written, contact["email"])
+        findings += commitment_findings(written)
         if not contact["contacted"]:
             min_level, reason = "approve_now", "first contact with this person"
         elif not contact["verified"]:

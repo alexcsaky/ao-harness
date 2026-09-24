@@ -207,11 +207,12 @@ def _gate_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, wake
             parts.append(line)
         if not show:
             parts.append("(none)")
-    fetches = [s for s in state.staged.values() if s["agent"] == agent_id and s["class"] == "risky_fetch"
+    fetches = [s for s in state.staged.values() if s["agent"].split(".")[0] == agent_id and s["class"] == "risky_fetch"
                and s["reviewed_by"] is not None and s["updated_seq"] > wake.previous_wake_seq]
     if fetches:
         parts += ["", "# Page fetches decided since your last wake"]
-        parts += [f"- {s['action_id']} {_clip(s['written']['url'], 120)}: "
+        parts += [f"- {s['action_id']}{' (by ' + s['agent'] + ')' if s['agent'] != agent_id else ''} "
+                  f"{_clip(s['written']['url'], 120)}: "
                   f"{'approved; you can fetch it now' if s['status'] == 'executed' else _STATUS_TEXT.get(s['status'], s['status'])}"
                   for s in sorted(fetches, key=lambda s: int(s["action_id"][1:]))]
     return new_mail

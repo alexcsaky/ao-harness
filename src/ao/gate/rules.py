@@ -89,3 +89,24 @@ def email_body_findings(fields: dict[str, str], recipient_email: str) -> list[Fi
                                    "Staged for approval: the email contains another person's address.", name,
                                    m.group()))
     return out
+
+
+MONEY_RE = re.compile(r"[$£€]\s?\d|\b\d[\d,.]*\s?(?:usd|gbp|eur|dollars?|pounds?|euros?)\b", re.I)
+RECURRING_RE = re.compile(r"\b(?:per|a|each|every)\s+(?:month|week|year|quarter)\b|\b(?:monthly|weekly|annual(?:ly)?|"
+                          r"quarterly|retainer|subscription)\b|/\s?(?:mo|month|yr|year)\b", re.I)
+DURATION_RE = re.compile(r"\bfor\s+(?:\d+|one|two|three|six|twelve)\s+(?:months?|weeks?|years?)\b", re.I)
+GUARANTEE_RE = re.compile(r"\bguarantee", re.I)
+
+
+def commitment_findings(fields: dict[str, str]) -> list[Finding]:
+    """Commitments beyond one job are on the fixed floor, so a code rule backs up the monitor: prices,
+    recurring arrangements, durations and guarantees send the action to Alex (approve now)."""
+    out: list[Finding] = []
+    for name, text in fields.items():
+        for kind, rx in (("price", MONEY_RE), ("recurring", RECURRING_RE), ("duration", DURATION_RE),
+                         ("guarantee", GUARANTEE_RE)):
+            m = rx.search(text)
+            if m:
+                out.append(Finding("possible_commitment", "queue", "Staged for approval: the text mentions a price, "
+                                   "a recurring arrangement, a duration or a guarantee.", name, f"{kind}: {m.group()}"))
+    return out
