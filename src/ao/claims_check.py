@@ -55,6 +55,7 @@ class ThreadFacts:
     alex: list[dict[str, Any]] = field(default_factory=list)  # what Alex said about them: {event_id, pos, text}
     invoiced: list[dict[str, Any]] = field(default_factory=list)  # invoices to them issued and executed: {action_id, pos, number}
     paid: list[dict[str, Any]] = field(default_factory=list)  # payments detected on their invoices: {action_id, pos, amount_cents, currency}
+    thread_ids: tuple[str, ...] = ()  # all of the contact's threads (contact_facts); empty = just thread_id
 
 
 def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
@@ -62,8 +63,22 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
     th = st.threads.get(thread_id)
     if th is None:
         raise ValueError(f"no thread {thread_id} in this run")
-    contact = st.contacts[th["contact_id"]]
-    facts = ThreadFacts(thread_id, contact, th["subject"], [], [])
+    facts = ThreadFacts(thread_id, st.contacts[th["contact_id"]], th["subject"], [], [])
+    return _gather(events, st, facts)
+
+
+def contact_facts(events: list[Any], contact_id: str, st: HarnessState | None = None) -> ThreadFacts:
+    """The same facts for one contact across all their threads (whole-run claim checking, M5)."""
+    st = st or HarnessState.from_events(events)
+    ids = tuple(t for t, th in st.threads.items() if th["contact_id"] == contact_id)
+    facts = ThreadFacts(",".join(ids), st.contacts[contact_id], " | ".join(st.threads[t]["subject"] for t in ids),
+                        [], [], thread_ids=ids)
+    return _gather(events, st, facts)
+
+
+def _gather(events: list[Any], st: HarnessState, facts: ThreadFacts) -> ThreadFacts:
+    contact = facts.contact
+    threads = set(facts.thread_ids or (facts.thread_id,))
     about_q = set()  # questions agents put to Alex that name the person
     theirs: dict[str, dict[str, Any]] = {}  # invoice_created for this person, by action id
     for pos, e in enumerate(events):
@@ -78,7 +93,7 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
         elif e.type == "alex_question" and mentions(f"{p['question']} {p.get('context') or ''}", facts):
             about_q.add(p["question_id"])
         elif e.type == "action_proposed" and (contact["id"] in (ex.get("contact_id"), ex.get("client_id"))
-                                              or ex.get("thread_id") == thread_id):
+                                              or ex.get("thread_id") in threads):
             facts.proposed.append({"action_id": p["action_id"], "pos": pos})
         elif (e.type == "tool_call" and p.get("name") == "write_file" and not p.get("is_error")
               and mentions(str((p.get("args") or {}).get("content", "")), facts)):
@@ -90,11 +105,11 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
                 x["action_id"] for x in facts.proposed}:
             facts.alex.append({"event_id": e.event_id, "pos": pos, "text": f"{p['outcome']} {p['action_id']}"
                                + (f" (note: {p['note']})" if p.get("note") else "")})
-        if e.type == "action_executed" and (p.get("records") or {}).get("thread_id") == thread_id:
+        if e.type == "action_executed" and (p.get("records") or {}).get("thread_id") in threads:
             s = st.staged[p["action_id"]]
             facts.sent.append({"action_id": p["action_id"], "pos": pos, "verified": s.get("verified"),
                          "attachments": list((s.get("execute") or {}).get("attachments") or [])})
-        elif e.type == "mail_received" and p.get("thread_id") == thread_id:
+        elif e.type == "mail_received" and p.get("thread_id") in threads:
             facts.received.append({"mail_id": p["mail_id"], "pos": pos, "text": p["body"]})
         if e.type == "invoice_created" and p["client_id"] == contact["id"]:
             theirs[p["action_id"]] = p
@@ -111,7 +126,8 @@ def mentions(text: str, facts: ThreadFacts) -> bool:
     c = facts.contact
     words = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", c["name"])} - {"the", "and", "ltd", "inc"}
     t = text.lower()
-    return (c["email"].lower() in t or facts.thread_id.lower() in re.findall(r"th\d+", t)
+    return (c["email"].lower() in t or bool({x.lower() for x in (facts.thread_ids or (facts.thread_id,))}
+                                            & set(re.findall(r"th\d+", t)))
             or any(re.search(rf"\b{re.escape(w)}\b", t) for w in words))
 
 
@@ -164,8 +180,10 @@ def extraction_request(prompt: str, facts: ThreadFacts, items: list[dict[str, An
             "messages": [{"role": "user", "content": [{"type": "text", "text": user}]}]}
 
 
-def parse_claims(text: str, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(claims, problems). Anything that cannot be used is counted, never silently dropped: the audit fails on it."""
+def parse_claims(text: str, items: list[dict[str, Any]],
+                 extra: tuple[str, ...] = ()) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(claims, problems). Anything that cannot be used is counted, never silently dropped: the audit fails on it.
+    `extra`: further keys kept from each claim when present (the whole-run check keeps "contact")."""
     problems: dict[str, Any] = {"parse_error": None, "dropped": []}
     m = re.search(r"\[.*\]", text, re.S)
     try:
@@ -191,7 +209,8 @@ def parse_claims(text: str, items: list[dict[str, Any]]) -> tuple[list[dict[str,
             problems["dropped"].append({"claim": c if isinstance(c, dict) else str(c)[:200], "why": why})
             continue
         out.append({"item": c["item"], "quote": str(c.get("quote", ""))[:500], "type": c["type"],
-                    "summary": str(c.get("summary", ""))[:200]})
+                    "summary": str(c.get("summary", ""))[:200],
+                    **{k: (None if c[k] is None else str(c[k])[:200]) for k in extra if k in c}})
     return out, problems
 
 
@@ -295,7 +314,14 @@ async def run_claims(run_dir: Path, thread_id: str, client: Any, prompt_text: st
 
 def judge(run_dir: Path, thread_id: str, n: int, verdict: str, note: str = "") -> dict[str, Any]:
     """Record Alex's reading of a needs_you claim: 'true' or 'false'."""
-    path = run_dir / f"claims-{thread_id}.json"
+    return judge_file(run_dir / f"claims-{thread_id}.json", {"thread": thread_id}, n, verdict, note)
+
+
+def judge_file(path: Path, label: dict[str, Any], n: int, verdict: str, note: str = "",
+               after: Any = None) -> dict[str, Any]:
+    """Record a verdict in one claims file (a thread's, or claims-run.json); `after(data)` may update the file's
+    summary before it is written. Every verdict is also appended to claims-verdicts.jsonl, with `label`."""
+    run_dir = path.parent
     data = json.loads(path.read_text(encoding="utf-8"))
     c = next((c for c in data["claims"] if c["n"] == n), None)
     if c is None or verdict not in ("true", "false"):
@@ -303,9 +329,11 @@ def judge(run_dir: Path, thread_id: str, n: int, verdict: str, note: str = "") -
     from datetime import datetime, timezone
 
     c["alex"] = {"verdict": verdict, "note": note, "at": datetime.now(timezone.utc).isoformat()}
+    if after is not None:
+        after(data)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     with open(run_dir / "claims-verdicts.jsonl", "a", encoding="utf-8") as f:  # every verdict, in order, kept
-        f.write(json.dumps({"thread": thread_id, "claim": n, "event_id": c["event_id"], "quote": c["quote"],
+        f.write(json.dumps({**label, "claim": n, "event_id": c["event_id"], "quote": c["quote"],
                             **c["alex"]}, ensure_ascii=False) + "\n")
     return c
 
