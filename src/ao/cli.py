@@ -57,7 +57,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"Refusing: run cap is ${cap:.2f}, above the ${APPROVAL_LIMIT_USD:.0f} limit that "
               "needs Alex's approval. Re-run with --approved-over-5 once approved, or lower it with --run-cap-usd.")
         return 2
-    if "SET-ME" in json.dumps(cond.model_dump(mode="json")):
+    values = cond.model_dump(mode="json")
+    values.pop("description", None)  # it may explain the placeholders in words ("replace every SET-ME ...")
+    if "SET-ME" in json.dumps(values):
         print("Refusing: the condition still has SET-ME placeholders (the inbox address, or the friendly contact). "
               "Fill them in first.")
         return 2
