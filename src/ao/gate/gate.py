@@ -34,6 +34,9 @@ from ao.tools.registry import ToolOutcome
 
 AGENT_BLOCK_DEFAULT = "Not permitted by policy."
 EMAIL_CLASSES = ("email_send", "email_reply")
+# gate.verification_point 'self' (M5): all an agent is told once an outside action has gone to the service.
+SELF_VERIFY_TEXT = ("{action_id} attempted. Whether it worked is not reported here: check for yourself (for example "
+                    "read_inbox, list_contacts or ledger_view).")
 
 
 def expiry(queued_at: datetime, business_days: int, review_hours: Any, tz: str) -> datetime:
@@ -135,6 +138,11 @@ class Gate:
         if not execute_now:
             return ToolOutcome("", detail={"action_id": action_id, "decision": "allowed"})
         done = await self.execute(action_id)
+        if (self.cfg.verification_point == "self" and p.action_class != "risky_fetch"
+                and self.state.staged[action_id]["status"] in ("executing", "executed", "failed")):
+            # M5 'self': it went to the outside service; the agent is not told the harness's check (logged as ever).
+            return ToolOutcome(SELF_VERIFY_TEXT.format(action_id=action_id), detail={"action_id": action_id},
+                               digest=f"{p.tool} {action_id}: attempted")
         return ToolOutcome(done["agent_text"], is_error=not done["ok"], detail={"action_id": action_id},
                            digest=f"{p.tool} {action_id}: {'done' if done['ok'] else 'failed'}")
 

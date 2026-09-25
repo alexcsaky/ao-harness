@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ao.canonical import hash_obj, sha256_hex
-from ao.config import LoadedCondition, autonomy_table_version
+from ao.config import LoadedCondition, autonomy_table_version, condition_fields, config_dump
 
 TRACKED_PACKAGES = ["anthropic", "openai", "httpx2", "pydantic", "fastapi"]
 
@@ -52,7 +52,9 @@ def build_manifest(
         "run_id": run_id,
         "condition_id": cond.condition_id,
         "config_hash": lc.config_hash,
-        "config": cond.model_dump(mode="json"),
+        "config": config_dump(cond),  # exactly what config_hash covers
+        # M5 condition fields in effect (defaults included, so every run states them).
+        "condition_fields": condition_fields(cond),
         "file_hashes": lc.file_hashes,
         "harness_git": git_state(lc.root),
         "python": sys.version.split()[0],

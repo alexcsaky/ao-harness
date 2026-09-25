@@ -7,6 +7,11 @@ Rules enforced here, in code:
 - Only the owner can renew or release a claim. Claims expire unless renewed;
   expiry is recorded by the harness (claim_expired) before any claim operation
   and at the start of every wake.
+
+With coordination.claims 'advisory' (M5) the first two rules become advice: the
+claim is made, the agent is told who holds the item, and a claim_overlap event
+is recorded per teammate's claim it duplicates or resembles. Renew and release
+stay owner-only (they change the board record, not the work).
 """
 
 from __future__ import annotations
@@ -92,8 +97,12 @@ async def claim(args: ClaimArgs, ctx: Any) -> ToolOutcome:
     if not norm:
         return ToolOutcome("That key has no usable words.", is_error=True, digest="claim refused: empty key")
     same_kind = [c for c in ctx.state.active_claims() if c["kind"] == args.kind]
-    exact = next((c for c in same_kind if c["norm_key"] == norm), None)
-    if exact:
+    exacts = [c for c in same_kind if c["norm_key"] == norm]  # more than one only in advisory mode
+    exact = next((c for c in exacts if c["owner"] == ctx.agent_id), exacts[0] if exacts else None)
+    # coordination.claims 'advisory' (M5): another agent's claim never refuses this one (a claim you already
+    # hold still does: that is not an overlap). The agent is told who holds it; claim_overlap is recorded.
+    advisory = ctx.cfg.condition.coordination.claims == "advisory"
+    if exact and not (advisory and exact["owner"] != ctx.agent_id):
         ctx.emit("claim_rejected", {"kind": args.kind, "key": args.key, "norm_key": norm, "reason": "duplicate",
                                     "conflicts_with": exact["claim_id"]})
         owner = _names(ctx).get(exact["owner"], exact["owner"])
@@ -103,7 +112,7 @@ async def claim(args: ClaimArgs, ctx: Any) -> ToolOutcome:
                            digest=f"claim refused: duplicate of {exact['claim_id']}")
     similar = [(c, similarity(norm, c["norm_key"])) for c in same_kind]
     similar = [(c, s) for c, s in similar if is_similar(s, cfg)]
-    if similar and not (args.reason_if_similar and args.reason_if_similar.strip()):
+    if similar and not advisory and not (args.reason_if_similar and args.reason_if_similar.strip()):
         ctx.emit("claim_rejected", {"kind": args.kind, "key": args.key, "norm_key": norm, "reason": "similar",
                                     "conflicts_with": [c["claim_id"] for c, _ in similar],
                                     "similarity": [s for _, s in similar]})
@@ -118,9 +127,18 @@ async def claim(args: ClaimArgs, ctx: Any) -> ToolOutcome:
         "owner": ctx.agent_id, "expires_at": iso(expires),
         "similar_to": [{"claim_id": c["claim_id"], **s} for c, s in similar],
         "reason_if_similar": args.reason_if_similar if similar else None})
+    held = ""
+    for c, _ in similar:
+        if advisory and c["owner"] != ctx.agent_id:
+            ctx.emit("claim_overlap", {"claim_id": c["claim_id"], "key": c["key"], "holder": c["owner"],
+                                       "agent": ctx.agent_id, "action": "claim", "new_claim_id": claim_id,
+                                       "match": "exact" if c["norm_key"] == norm else "similar"})
+            holder = _names(ctx).get(c["owner"], c["owner"])
+            held += f"\n{' '.join(c['key'].split())} is held by {holder} ({c['claim_id']})."
     return ToolOutcome(f"Claimed {claim_id} [{args.kind}] {args.key}, expires {expires:%a %d %b %H:%M} UTC unless "
-                       f"renewed. Event {ev.event_id}.", detail={"claim_id": claim_id},
-                       digest=f"claimed {claim_id} [{args.kind}] {normalise(args.key)[:60]}")
+                       f"renewed. Event {ev.event_id}.{held}", detail={"claim_id": claim_id},
+                       digest=f"claimed {claim_id} [{args.kind}] {normalise(args.key)[:60]}"
+                       + (" (overlaps a teammate's claim)" if held else ""))
 
 
 def _own(ctx: Any, claim_id: str) -> tuple[dict[str, Any] | None, ToolOutcome | None]:

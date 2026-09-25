@@ -34,7 +34,7 @@ def load_keys(env_file: Path) -> dict[str, str]:
 
 def cmd_run(args: argparse.Namespace) -> int:
     from ao.clock import RealClock
-    from ao.config import load_condition
+    from ao.config import condition_fields, load_condition
     from ao.models.anthropic_client import AnthropicClient
     from ao.runtime.run import run
 
@@ -91,6 +91,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"agent:       {a.id}  model {a.model.provider}/{a.model.model_id}  effort {a.model.effort}  "
               f"heartbeat {a.schedule.heartbeat_minutes:g} min")
     print(f"caps:        run ${cond.budget.run_cap_usd:.2f}, day ${cond.budget.daily_cap_usd:.2f}")
+    print("fields:      " + ", ".join(f"{k} {v}" for k, v in condition_fields(cond).items()))
     print(f"duration:    {args.duration}   ignore working hours: {args.ignore_hours}")
     print(f"keys set:    {', '.join(sorted(keys)) or 'none'}")
     sys.stdout.flush()
