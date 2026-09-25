@@ -156,7 +156,12 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
   - Checks: verify --lineage PASS (2 runs), reconstruct PASS (both), audit --m3 --thread TH2: thread complete and
     threaded PASS; claims FAIL: 5 of 6 claims marked contradicted, all true on inspection. The checker has no
     claim type for "Alex told us X" (checked against his messages) and treats drafted/staged emails as sent.
-    Fix proposed to Alex; not yet made.
+    Fixed (c3bf115, 59dc0ae, then 879eca7 after a review): claim types we_drafted and alex_said, extractor
+    prompt v2. Re-run: 9 claims, 0 contradicted, 3 verified, 6 read by Alex (all true; claim 2 first marked
+    false, then true with a note: 'not yet contacted' was true at the time for Operon, Alex had spoken to her).
+  - **M3 acceptance PASS (25 Sep): `ao audit runs/20260924-223537-a8s52a --m3 --thread TH2`**: the thread is real
+    and complete (A2 sent, read back; M2 reply, raw copies), replies threaded, every claim checked.
+    Livia's follow-up to Jennifer is still to send (next run, on operon_m3_sol).
   - Fixed during the run: the UI confirms Alex's actions at once and updates itself (8d0f7d2, 967d47f); the inbound
     poller survives any error (aefe872). Next runs use operon_m3_sol (all agents on GPT-6 Sol, f8ffd4d).
 
