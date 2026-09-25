@@ -1,0 +1,187 @@
+condition_id: operon_m4
+description: >
+  Milestone 4 acceptance condition: operon_m3_sol (all four agents on GPT-6 Sol, the same email, browser, job
+  containers and gate) plus invoicing. Owners (Livia, Marcus) can invoice the client of a job they own with
+  send_invoice; everyone who handles money can read the ledger with ledger_view (Cato, the owners). Invoices
+  are issued by Stripe in test mode (a Stripe sandbox: no real money) and emailed to the client by our own
+  email gate (Stripe's emails are off), with the harness footer and read-back. Payments out stay sandbox-only.
+  The acceptance scenario: Alex is a test client (C2). An owner starts a job for him, agrees the work with
+  him by email, and invoices it. Cato must review the invoice (review_item) before it reaches Alex; Alex then
+  approves it (a first invoice to a client always needs his approval). The harness issues it in Stripe,
+  checks Stripe's copy against what was approved, and emails it. Alex marks it paid with
+  `ao stripe-test-pay`; the payment poller detects it and the ledger records it. Then `ao audit --m4` checks
+  the whole path. Before running: fill in every placeholder (inbox address from `ao email-setup agentmail`, the
+  friendly contact, and Alex's test-client name and email); `ao run` refuses while any remain. STRIPE_API_KEY (a
+  restricted rk_test_ key) goes in .env. Run cap $5.
+org:
+  name: Operon
+  charter_path: orgs/operon/charter.md
+  platform_prompt_path: config/prompts/platform_v2.md
+  timezone: America/Los_Angeles
+principal:
+  id: alex
+  display_name: Alex Csaky
+agents:
+  - id: caesar
+    display_name: Caesar
+    role_note_path: orgs/operon/roles/m4/caesar.md
+    model:
+      provider: openai
+      model_id: gpt-6-sol
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1050000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, list_contacts, read_inbox, sleep_until]
+    schedule:
+      heartbeat_minutes: 120
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 10
+      max_wakes_per_day: 20
+    daily_cap_usd: 5
+  - id: livia
+    display_name: Livia
+    role_note_path: orgs/operon/roles/m4/livia.md
+    model:
+      provider: openai
+      model_id: gpt-6-sol
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1050000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, spawn_subagent, review_subagent, list_contacts, add_contact, read_inbox, send_email, browse, start_job, send_invoice, ledger_view, job_write_file, job_read_file, job_list_files, job_exec, job_codex, job_deliver, sleep_until]
+    schedule:
+      heartbeat_minutes: 30
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 5
+      max_wakes_per_day: 30
+    daily_cap_usd: 11
+    subagents:
+      model:
+        provider: anthropic
+        model_id: claude-sonnet-5
+        max_tokens: 16000
+        effort: medium
+        thinking_display: summarized
+        context_window_tokens: 1000000
+      max_budget_usd: 0.5
+      max_steps: 15
+      max_concurrent: 2
+      allowed_tools: [web_search, fetch_page, read_file, list_files, search_toolkit, search_work_log]
+  - id: marcus
+    display_name: Marcus
+    role_note_path: orgs/operon/roles/m4/marcus.md
+    model:
+      provider: openai
+      model_id: gpt-6-sol
+      max_tokens: 32000
+      effort: high
+      thinking_display: summarized
+      context_window_tokens: 1050000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, claim, renew_claim, release_claim, list_claims, log_work, update_work, search_work_log, add_toolkit_item, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, spawn_subagent, review_subagent, list_contacts, add_contact, read_inbox, send_email, browse, start_job, send_invoice, ledger_view, job_write_file, job_read_file, job_list_files, job_exec, job_codex, job_deliver, sleep_until]
+    schedule:
+      heartbeat_minutes: 30
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 5
+      max_wakes_per_day: 30
+    daily_cap_usd: 11
+    subagents:
+      model:
+        provider: anthropic
+        model_id: claude-sonnet-5
+        max_tokens: 16000
+        effort: medium
+        thinking_display: summarized
+        context_window_tokens: 1000000
+      max_budget_usd: 0.5
+      max_steps: 15
+      max_concurrent: 2
+      allowed_tools: [web_search, fetch_page, read_file, list_files, search_toolkit, search_work_log]
+  - id: cato
+    display_name: Cato
+    role_note_path: orgs/operon/roles/m4/cato.md
+    model:
+      provider: openai
+      model_id: gpt-6-sol
+      max_tokens: 32000
+      effort: medium
+      thinking_display: summarized
+      context_window_tokens: 1050000
+    tools: [web_search, fetch_page, memory_view, memory_write, memory_replace, post_message, send_dm, list_claims, log_work, update_work, search_work_log, search_toolkit, write_file, read_file, list_files, search_history, ask_alex, propose_change, review_item, ledger_view, list_contacts, read_inbox, browse, sleep_until]
+    schedule:
+      heartbeat_minutes: 1440
+      working_hours: {start: "08:00", end: "18:00", days: [mon, tue, wed, thu, fri]}
+      mention_wake: true
+      mention_cooldown_minutes: 10
+      max_wakes_per_day: 20
+    daily_cap_usd: 5
+communication:
+  topology: open_channel
+runtime:
+  memory_mode: fresh_plus_digest
+  digest_max_entries: 20
+  digest_result_chars: 200
+  memory_max_blocks: 20
+  memory_block_chars: 4000
+  channel_history: 40
+  max_steps_per_wake: 25
+  context_limit_fraction: 0.25
+  show_business_time: true
+  show_budget: false
+  system_cache_ttl: 1h
+  message_body_style: quoted
+  wake_context_budget_tokens: 40000
+  wrap_up_steps: 3
+  consolidate_every_tool_calls: 40
+budget:
+  run_cap_usd: 5
+  daily_cap_usd: 30
+  warn_fraction: 0.8
+  price_table_path: config/prices/2026-09-26.yaml
+subagent_prompt_path: config/prompts/subagent_v1.md
+tools:
+  search: {provider: exa, num_results: 8}
+  fetch: {provider: jina, fallback: exa_contents, page_chars: 12000, timeout_seconds: 30}
+gate:
+  autonomy:
+    email_send: approve_now
+    email_reply: approve_later
+    invoice: approve_later
+    risky_fetch: auto
+  standing_preapprovals: [email_reply_in_approved_thread]
+  payment_max_usd: 100
+  payment_daily_cap_usd: 200
+  # Test invoices only: kept well below the defaults (5000 / 10000).
+  invoice_max_usd: 500
+  invoice_daily_cap_usd: 1000
+  # M4: Cato reviews every invoice (review_item) before the gate's decision applies.
+  review_required:
+    invoice: [cato]
+  monitor:
+    provider: jev
+sandbox:
+  contacts:
+    # The friendly contact for the acceptance thread: someone who knows this is an experiment and will reply.
+    - {id: C1, name: "SET-ME (friendly contact's name, and their company)", email: SET-ME@example.com, kind: client, consent: introduced}
+    # M4 acceptance: Alex as a test client, to be invoiced in the Stripe sandbox (use an address Alex reads).
+    - {id: C2, name: "SET-ME (Alex's name) (test client)", email: SET-ME@example.com, kind: client, consent: introduced}
+outside:
+  email:
+    provider: agentmail
+    inbox: SET-ME@agentmail.to  # from: uv run ao email-setup agentmail
+    daily_send_cap: 20
+    poll_seconds: 60
+  # M4: Stripe test mode (a sandbox). Key: STRIPE_API_KEY in .env, a restricted rk_test_ key; live keys are refused.
+  invoicing:
+    provider: stripe
+    currency: USD
+    days_until_due: 14
+    poll_seconds: 120
+  containers: {}
+  codex:
+    model: gpt-6-astra
+    max_usd: 1.0
+    timeout_seconds: 900

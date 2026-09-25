@@ -207,3 +207,38 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
 - The friendly contact's name and email in operon_m3.yaml (C1), and their agreement to reply.
 - Review orgs/operon/roles/m3/*.md.
 - Anthropic credits for the acceptance run and the claim extractor.
+
+## Milestone 4: money (invoicing and a ledger) — plan: PLAN_M4.md
+Decisions (Alex, 25 Sep): Stripe test mode (a sandbox), USD, invoices delivered by our email gate, owners propose /
+Cato reviews / Alex approves, the harness marks the test invoice paid, payments out stay sandbox-only, hosting stays
+on the laptop (the brief's cloud move is postponed).
+- [x] 1. Money in cents and a double-entry ledger derived from events; `ao ledger` (3398e5a)
+- [x] 2-3. Invoice providers (Stripe REST, offline sandbox) and a fake Stripe (f6c5c44)
+- [x] 4. Invoices issued by the provider, then emailed through the gate, each step exactly once (b349f9a)
+- [x] 5. Teammate review before the gate's decision applies (Cato on invoices) (b1533bb)
+- [x] 6. Payment detection by polling; agents see their invoice's state; send_invoice and ledger_view (b0aab3b)
+- [x] 7a. `ao stripe-test-pay`, through Alex's inbox (17a2cd7)
+- [ ] 7b. `ao audit runs/<id> --m4 --action A<n>` and the invoiced/paid claim types (in progress)
+- [ ] 8. UI: the invoice approval card, a Ledger section, invoice status per thread
+- [x] 9. operon_m4.yaml (Sol team, Stripe, Cato reviews invoices, Alex as test client C2, $5 cap), role notes in
+  orgs/operon/roles/m4/ (for Alex's review), brief updated (25 Sep decisions), offline condition tests
+  (tests/test_operon_m4.py, including the whole acceptance path against the fakes), docs/LIVE_RUNS.md section 3
+- [ ] 10. Subagent review of the M4 diff; fix what matters
+- [ ] 11. Live, each asked first: the Stripe smoke test (tests/test_stripe_live.py, $0), then the acceptance run
+  (≤$5), `ao audit --m4`, `ao ledger`, `ao claims`, verify, reconstruct
+
+### Found while writing step 9 (to fix before step 11)
+- `STRIPE_API_KEY` is not in `KEY_NAMES` (src/ao/runtime/run.py), so `load_keys` never returns it: the smoke
+  test and a Stripe-invoicing `ao run` can't get the key yet. `ao run` also doesn't check it's present up front.
+- On `--continue-from`, config contacts are seeded only when the carried-over state has none, so the test client
+  (C2) won't appear in a run continued from the M3 runs.
+- The committed operon_m3.yaml and operon_m3_sol.yaml say "replace every SET-ME" in their descriptions, so
+  `ao run` refuses them even once the placeholders are filled (the check looks at the whole condition), and
+  tests/test_cli.py::test_run_refuses_placeholders_and_missing_email_keys fails in a clean checkout. operon_m4's
+  description avoids the word, and its test checks that a filled copy has no SET-ME left.
+
+### What Alex needs to do for the M4 live steps
+- Stripe account, a new sandbox, "Email finalized invoices to customers" off, a restricted test key (Customers,
+  Invoices, Invoice items Write; Events Read; everything else None) in `.env` as `STRIPE_API_KEY`.
+- Fill the SET-ME placeholders in his copy of operon_m4.yaml (inbox, C1, and himself as C2).
+- Review orgs/operon/roles/m4/*.md.
