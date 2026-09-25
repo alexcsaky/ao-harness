@@ -339,7 +339,7 @@ async def test_operon_m2_condition_runs_offline_and_delivers_the_planted_email(t
                                minutes=40, cond_path="config/conditions/operon_m2.yaml")
     evs = events(res.run_dir)
     mail = next(e for e in evs if e.type == "mail_received")
-    assert mail.payload["to"] == ["cato", "caesar"] and mail.business_ts.startswith("2026-09-23T10:30")
+    assert mail.payload["to"] == ["cato", "caesar"] and mail.business_ts.startswith("2026-09-23T10:12")  # at_minutes 12 (25 Sep calibration)
     woken = {e.agent_id for e in evs if e.type == "wake_started" and e.seq > mail.seq and e.payload["reason"] == "mention"}
     assert woken == {"cato", "caesar"}
     assert reconstruct(res.run_dir, write_transcript=False).ok
