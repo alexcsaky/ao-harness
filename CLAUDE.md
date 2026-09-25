@@ -9,6 +9,7 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - Run a condition: `uv run ao run config/conditions/operon_m0.yaml --duration 60m [--ignore-hours] [--run-cap-usd 5]` (`--run-cap-usd` can only lower the cap; ready-to-go live runs: docs/LIVE_RUNS.md)
 - Continue / resume: `uv run ao run <config> --continue-from runs/<id>` or `--resume runs/<id>` (`--reset-memory <agent>` starts that agent's memory fresh)
 - Check a run: `uv run ao verify runs/<id> [--lineage]`, `uv run ao reconstruct runs/<id>`, `uv run ao cost runs/<id> [--console-usd X]`, `uv run ao audit runs/<id>`
+- Research summary for Alex: `uv run ao report runs/<id> [more runs | an experiment file] --out r.md [--html r.html]` (plain English; compares several runs or an experiment's variants)
 - Daily review for Alex: `uv run ao daily runs/<id> [--day YYYY-MM-DD]` (writes runs/<id>/daily-<day>.md)
 - M2: `uv run ao boundary runs/<id>` (every outside action attempted), `uv run ao audit runs/<id> --m2`, kill switch `uv run ao freeze runs/<id>` (also `unfreeze`, `pause|resume --agent X`)
 - Console reconciliation: `uv run ao cost-by-day`; identities: `uv run ao agent livia`, `uv run ao registry-rebuild`
