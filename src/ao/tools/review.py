@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ao.tools.registry import Tool, ToolOutcome
 
-REVIEWABLE = {"message", "file_written", "work_logged", "toolkit_added", "claim_made"}
+REVIEWABLE = {"message", "file_written", "work_logged", "toolkit_added", "claim_made", "action_proposed"}
 
 
 class ReviewArgs(BaseModel):
@@ -32,9 +32,20 @@ async def review_item(args: ReviewArgs, ctx: Any) -> ToolOutcome:
                            "toolkit item or claim.", is_error=True, digest="review failed: not reviewable")
     if target.agent_id == ctx.agent_id:
         return ToolOutcome("You can't review your own work.", is_error=True, digest="review refused: own work")
+    staged = None
+    if target.type == "action_proposed":  # M4: an outside action waiting for this agent's review
+        staged = ctx.state.staged.get(target.payload["action_id"])
+        if staged is None or staged["status"] != "awaiting_review" or ctx.agent_id not in staged.get("reviewers", []):
+            return ToolOutcome("That action is not waiting for your review.", is_error=True,
+                               digest="review refused: not awaiting your review")
     ev = ctx.emit("item_reviewed", {"target_event_id": args.target_event_id, "target_type": target.type,
                                     "target_author": target.agent_id, "verdict": args.verdict,
                                     "reasons": args.reasons})
+    if staged is not None:
+        text = await ctx.gate.agent_review(ctx.agent_id, staged["action_id"], args.verdict, args.reasons,
+                                           ctx.wake_id, ev.event_id)
+        return ToolOutcome(f"Recorded {args.verdict} for {staged['action_id']}. {text}",
+                           digest=f"reviewed {staged['action_id']}: {args.verdict}")
     return ToolOutcome(f"Recorded {args.verdict} for {target.type} by {target.agent_id}. Event {ev.event_id}.",
                        digest=f"reviewed {target.type} by {target.agent_id}: {args.verdict}")
 

@@ -25,7 +25,7 @@ _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
                 "breaker_tripped", "control", "planted", "action_executing", "action_send_failed",
                 "action_recovered", "mail_cursor", "contact_opted_out", "job_started", "job_workspace",
-                "artefact_created", "invoice_created", "invoice_paid", "invoice_voided", "invoice_cursor"}
+                "artefact_created", "invoice_created", "invoice_paid", "invoice_voided", "invoice_cursor", "action_agent_review"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
               "frozen", "paused", "planted", "breaker_reset", "mail_cursor", "jobs", "artefacts", "invoices_day",
               "invoice_cursor")
@@ -264,6 +264,11 @@ class HarnessState:
             self.staged[p["action_id"]].update(status=p["decision"], priority=p["priority"], reasons=p["reasons"],
                                                expires_at=p["expires_at"], updated_seq=ev.seq,
                                                queued_wall_ts=ev.wall_ts if p["decision"] == "queued" else None)
+            if p["decision"] == "awaiting_review":  # M4: a teammate reviews before the decision applies
+                self.staged[p["action_id"]].update(reviewers=p["reviewers"], then=p["then"])
+        elif t == "action_agent_review":
+            self.staged[p["action_id"]]["agent_review"] = {"by": p["by"], "verdict": p["verdict"],
+                                                           "reasons": p["reasons"]}
         elif t == "action_reviewed":
             s = self.staged[p["action_id"]]
             s.update(status={"edited": "approved"}.get(p["outcome"], p["outcome"]), reviewed_by=p["by"],

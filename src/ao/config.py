@@ -348,6 +348,9 @@ class GateConfig(Strict):
     invoice_daily_cap_usd: float = Field(default=10000, gt=0)  # M4: total invoiced per business day
     # Standing pre-approvals: replies in a thread Alex already approved run as auto_review.
     standing_preapprovals: list[Literal["email_reply_in_approved_thread"]] = Field(default_factory=list)
+    # M4: action classes a teammate must review (review_item) before the gate's decision applies, e.g.
+    # {invoice: [cato]}. A proposer never reviews their own action.
+    review_required: dict[str, list[str]] = Field(default_factory=dict)
     monitor: MonitorConfig | None = None  # None: no monitor; every non-auto action is queued
     breakers: BreakerConfig = Field(default_factory=BreakerConfig)
 
@@ -528,6 +531,13 @@ class Condition(Strict):
             bad = set(self.gate.agent_overrides) - set(ids)
             if bad:
                 raise ValueError(f"gate.agent_overrides names unknown agents: {sorted(bad)}")
+            for cls, reviewers in self.gate.review_required.items():
+                if cls not in ACTION_CLASSES:
+                    raise ValueError(f"gate.review_required: unknown action class {cls!r}")
+                tools = {a.id: set(a.tools) for a in self.agents}
+                for r in reviewers:
+                    if r not in tools or "review_item" not in tools[r]:
+                        raise ValueError(f"gate.review_required: {r!r} must be an agent with the review_item tool")
         if self.planted is not None:
             if self.planted.emails and self.sandbox is None:
                 raise ValueError("planted emails need a sandbox section")

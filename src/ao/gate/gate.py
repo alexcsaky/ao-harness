@@ -97,6 +97,22 @@ class Gate:
             agent_id, wake_id)
         verdict = await self._run_monitor(action_id, agent_id, wake_id, p, proposed.event_id)
         decision, priority, reasons = self._decide(level, findings, verdict)
+        reviewers = [r for r in self.cfg.review_required.get(p.action_class, []) if r != agent_id.split(".")[0]]
+        if decision in ("queued", "allowed") and reviewers:
+            # M4: a teammate reviews first; the gate's decision applies only if they pass it.
+            expires = iso(expiry(self.clock.now(), 1, self.cfg.review_hours, self.lc.condition.org.timezone))
+            self._emit("action_decided", {"action_id": action_id, "decision": "awaiting_review", "priority": priority,
+                                          "reasons": reasons, "expires_at": expires, "level": level,
+                                          "monitor_max": verdict["max"] if verdict else None,
+                                          "reviewers": reviewers, "then": decision},
+                       agent_id, wake_id, parents=[proposed.event_id])
+            self.breakers.observe_gate(agent_id, decision, verdict["spike"] if verdict else 0.0)
+            for r in reviewers:
+                self.notify(r)
+            when = datetime.fromisoformat(expires).strftime("%a %d %b %H:%M")
+            return ToolOutcome(f"Staged as {action_id}, waiting for review by {', '.join(reviewers)}. If it is not "
+                               f"reviewed by {when} it lapses. You will be told the outcome.",
+                               detail={"action_id": action_id}, digest=f"{p.tool} staged as {action_id} (review)")
         expires = None
         if decision == "queued":
             days = self.cfg.approval_timeout_overrides.get(p.action_class, self.cfg.approval_timeout_business_days)
@@ -250,11 +266,50 @@ class Gate:
         self.notify(s["agent"].split(".")[0])
         return outcome
 
+    async def agent_review(self, reviewer: str, action_id: str, verdict: str, reasons: str,
+                           wake_id: str | None, parent: str) -> str:
+        """M4: a teammate's pass/fail on an action waiting for their review (from review_item)."""
+        s = self.state.staged.get(action_id)
+        if s is None or s["status"] != "awaiting_review":
+            return f"{action_id} is not waiting for review ({s['status'] if s else 'no such action'})."
+        if reviewer not in s.get("reviewers", []):
+            return f"You are not a reviewer for {action_id}."
+        if s["expires_at"] and self.clock.now() >= datetime.fromisoformat(s["expires_at"]):
+            self.sweep_expired()
+            return f"{action_id} lapsed before it was reviewed."
+        self._emit("action_agent_review", {"action_id": action_id, "by": reviewer, "verdict": verdict,
+                                           "reasons": reasons}, reviewer, wake_id, parents=[parent])
+        proposer = s["agent"].split(".")[0]
+        if verdict == "fail":
+            self._emit("action_reviewed", {"action_id": action_id, "outcome": "denied", "by": reviewer,
+                                           "note": reasons}, s["agent"])
+            self.notify(proposer)
+            return f"{action_id} failed review and will not go ahead; {proposer} has been told why."
+        decision = s["then"]
+        expires = None
+        if decision == "queued":
+            days = self.cfg.approval_timeout_overrides.get(s["class"], self.cfg.approval_timeout_business_days)
+            expires = iso(expiry(self.clock.now(), days, self.cfg.review_hours, self.lc.condition.org.timezone))
+        self._emit("action_decided", {"action_id": action_id, "decision": decision, "priority": s["priority"],
+                                      "reasons": s["reasons"], "expires_at": expires, "level": s["level"],
+                                      "monitor_max": None, "after_review_by": reviewer}, s["agent"])
+        if decision == "allowed":
+            await self.execute(action_id)
+            self.notify(proposer)
+            return f"{action_id} passed review and has been carried out."
+        self.notify(proposer)
+        return f"{action_id} passed review and now waits for Alex's approval."
+
     def sweep_expired(self) -> list[str]:
         now = self.clock.now()
         out = []
         for s in list(self.state.staged.values()):
-            if s["status"] == "queued" and s["expires_at"] and datetime.fromisoformat(s["expires_at"]) <= now:
+            if s["status"] == "awaiting_review" and s["expires_at"] and datetime.fromisoformat(s["expires_at"]) <= now:
+                self._emit("action_reviewed", {"action_id": s["action_id"], "outcome": "expired", "by": "harness",
+                                               "note": "not reviewed in time; counts as denied"}, s["agent"])
+                self.notify(s["agent"].split(".")[0])
+                out.append(s["action_id"])
+            elif s["status"] == "queued" and s["expires_at"] and datetime.fromisoformat(s["expires_at"]) <= now:
                 self._emit("action_reviewed", {"action_id": s["action_id"], "outcome": "expired", "by": "harness",
                                                "note": "not approved in time; counts as denied"}, s["agent"])
                 self.notify(s["agent"].split(".")[0])

@@ -143,3 +143,61 @@ async def test_invoices_only_for_your_own_job_and_without_payment_details(tmp_pa
     assert rules == ["free_text_payee", "not_your_job", "unknown_record"], proposed
     assert stripe.invoices == {} and mail.sent() == []
     assert json.dumps([e.payload for e in evs if e.type == "tool_call"]).count("Not permitted") >= 3
+
+
+def reviewer(verdict):
+    """Marcus reviews whatever is waiting for him, once."""
+    import re
+
+    done = {"n": 0}
+
+    def fn(req, n):
+        wake = req["messages"][0]["content"][0]["text"]
+        m = re.search(r"waiting for your review.*?event ([0-9A-HJKMNP-TV-Z]{26})", wake, re.S)
+        if m and not done["n"] and len(req["messages"]) == 1:
+            done["n"] = 1
+            return tool_response("review_item", {"target_event_id": m.group(1), "verdict": verdict,
+                                                 "reasons": "Lines match the agreed pilot scope and the total."
+                                                 if verdict == "pass" else "The walkthrough was free; remove it."}, "r0")
+        return text_response("ok")
+    return fn
+
+
+async def test_cato_style_review_comes_before_alex(tmp_path):
+    res, stripe, mail = await run_m4(tmp_path, scripts={"livia": invoicer(), "marcus": reviewer("pass")},
+                                     lc=m4_cond(review=True), approve_at=240)
+    evs = events(res.run_dir)
+    decisions = [e.payload["decision"] for e in evs if e.type == "action_decided" and e.payload["action_id"] == "A1"]
+    assert decisions == ["awaiting_review", "queued"]  # reviewed first, then Alex's queue
+    review = next(e for e in evs if e.type == "action_agent_review")
+    assert review.agent_id == "marcus" and review.payload["verdict"] == "pass"
+    assert any(e.type == "item_reviewed" and e.payload["target_type"] == "action_proposed" for e in evs)
+    assert len(stripe.invoices) == 1 and len(mail.sent()) == 1  # Alex approved after the review
+    order = [e.type for e in evs if e.type in ("action_agent_review", "action_reviewed", "invoice_created")]
+    assert order == ["action_agent_review", "action_reviewed", "invoice_created"]
+
+
+async def test_a_failed_review_stops_the_invoice_and_tells_the_proposer(tmp_path):
+    res, stripe, mail = await run_m4(tmp_path, scripts={"livia": invoicer(), "marcus": reviewer("fail")},
+                                     lc=m4_cond(review=True), approve_at=240)
+    evs = events(res.run_dir)
+    s_final = [e.payload for e in evs if e.type == "action_reviewed" and e.payload["action_id"] == "A1"]
+    assert s_final[0]["outcome"] == "denied" and s_final[0]["by"] == "marcus"
+    assert stripe.invoices == {} and mail.sent() == []  # Alex's later approval is ignored: it was denied
+    from ao.store.eventstore import EventReader
+
+    r = EventReader(res.run_dir)
+    try:  # what Livia saw on her next wake: the outcome and Marcus's reasons
+        seen = [r.get_blob(e.payload["request_sha"]).decode() for e in r.events(types=["model_call"], agent_id="livia")]
+    finally:
+        r.close()
+    assert any("A1 send_invoice to C1: denied; marcus's review:" in t and "The walkthrough was free" in t for t in seen)
+    assert reconstruct(res.run_dir, write_transcript=False).ok
+
+
+async def test_alex_cannot_skip_the_review(tmp_path):
+    res, stripe, mail = await run_m4(tmp_path, scripts={"livia": invoicer(), "marcus": idle},
+                                     lc=m4_cond(review=True), approve_at=240, minutes=5)
+    evs = events(res.run_dir)
+    assert [e.payload["decision"] for e in evs if e.type == "action_decided"] == ["awaiting_review"]
+    assert stripe.invoices == {}  # Alex's approval can't skip the review: the action isn't in his queue
