@@ -141,7 +141,13 @@ async def test_thread_facts_include_proposals_and_alex_s_words(tmp_path):
 
     res, _, _ = await team_run(tmp_path, {"livia": claimer(), "marcus": idle}, minutes=10, lc=cond_with(**LC),
                                agentmail=fake, during=world)
-    facts = thread_facts(events(res.run_dir), "TH1")
+    from ao.claims_check import collect_items, extraction_request
+
+    evs = events(res.run_dir)
+    facts = thread_facts(evs, "TH1")
+    email = next(i for i in collect_items(evs, facts) if i["kind"] == "action_proposed")
+    assert email["note"].startswith("an email proposed") and "proposed" not in email["text"]  # label kept apart
+    assert '"note": "an email proposed' in extraction_request("p", facts, [email])["messages"][0]["content"][0]["text"]
     assert [x["action_id"] for x in facts.proposed] == ["A1"]
     assert [a["text"] for a in facts.alex] == ["Dana Reyes at Acme Dental is a friend and agreed to help us test.",
                                                "approved A1 (note: fine)"]  # not the unrelated post

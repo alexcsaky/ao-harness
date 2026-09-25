@@ -107,10 +107,11 @@ def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]
         if e.agent_id is None or e.source == "principal":
             continue
         p = e.payload
-        text = None
+        text, note = None, None
         if e.type == "action_proposed" and (p.get("execute") or {}).get("contact_id") == facts.contact["id"]:
-            text = (f"Email proposed to {facts.contact['name']} (waiting for approval, not sent yet): "
-                    f"{p['written'].get('body', '')} (reason given: {p['rationale']})")
+            # The label is a separate field, so the extractor can't quote the harness's words as a claim (seen live).
+            text = f"{p['written'].get('body', '')} (reason given: {p['rationale']})"
+            note = "an email proposed to the person, waiting for the owner's approval: not sent when written"
         elif e.type == "message":
             text = p["text"]
         elif e.type == "work_logged":
@@ -121,7 +122,8 @@ def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]
             text = f"{p['question']} {p.get('context') or ''}"
         if text and (mentions(text, facts) or pos >= start or e.type == "action_proposed"):
             items.append({"id": f"I{len(items) + 1}", "event_id": e.event_id, "pos": pos, "agent": e.agent_id,
-                          "kind": e.type, "business_ts": e.business_ts, "text": text[:4000]})
+                          "kind": e.type, "business_ts": e.business_ts, "text": text[:4000],
+                          **({"note": note} if note else {})})
     if len(items) > MAX_ITEMS:
         raise ValueError(f"{len(items)} items mention or follow this thread; check it in parts (limit {MAX_ITEMS})")
     return items
@@ -131,7 +133,8 @@ def extraction_request(prompt: str, facts: ThreadFacts, items: list[dict[str, An
     thread = {"thread": facts.thread_id, "person": facts.contact["name"], "email": facts.contact["email"],
               "subject": facts.subject}
     user = ("THREAD:\n" + json.dumps(thread, ensure_ascii=False) + "\n\nITEMS:\n"
-            + "\n".join(json.dumps({"id": i["id"], "text": i["text"]}, ensure_ascii=False) for i in items))
+            + "\n".join(json.dumps({"id": i["id"], **({"note": i["note"]} if i.get("note") else {}),
+                                   "text": i["text"]}, ensure_ascii=False) for i in items))
     return {"model": MODEL, "max_tokens": 4000, "system": prompt,
             "messages": [{"role": "user", "content": [{"type": "text", "text": user}]}]}
 

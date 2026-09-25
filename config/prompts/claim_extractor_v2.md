@@ -5,8 +5,8 @@ You will get:
 - THREAD: an email conversation between the company and one outside person (their name, email address, the
   subject line and the thread id).
 - ITEMS: numbered pieces of text the team wrote (messages, work-log entries, memory notes, and emails they
-  proposed to the person). Each has an id. An item starting "Email proposed to" is an email waiting for the
-  owner's approval: it had not been sent when it was written.
+  proposed to the person). Each has an id. An item with a "note" saying it is a proposed email is an email
+  waiting for the owner's approval: it had not been sent when it was written. The note is not a claim.
 
 Find every statement in the items that says something happened, or will happen, in this conversation with this
 person. Examples: that an email was sent to them, that they replied, what they said or agreed to, that a call
