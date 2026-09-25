@@ -293,17 +293,29 @@ def cmd_docker_check(args: argparse.Namespace) -> int:
 
 
 def cmd_claims(args: argparse.Namespace) -> int:
-    """Extract and check claims about one thread (Haiku 4.5, well under $0.20), or record a verdict."""
+    """Extract and check claims about one thread (Haiku 4.5, well under $0.20), or every outside-world claim in the
+    run with --all (capped, default $0.25), or record a verdict."""
     import asyncio
 
     from ao.claims_check import PROMPT, claims_text, judge, run_claims
+    from ao.claims_run import CAP_USD, MAX_CAP_USD, judge_run, run_all_claims, run_claims_text
 
     run_dir = Path(args.run_dir)
     if args.judge:
         n, verdict = args.judge
-        c = judge(run_dir, args.thread, int(n), verdict, args.note or "")
+        if args.all:
+            c = judge_run(run_dir, int(n), verdict, args.note or "")
+        else:
+            c = judge(run_dir, args.thread, int(n), verdict, args.note or "")
         print(f"recorded: claim {c['n']} is {verdict}")
         return 0
+    if args.cap_usd is not None and not args.all:
+        print("Refusing: --cap-usd is for --all (the per-thread check has its own $0.20 cap).")
+        return 2
+    cap = CAP_USD if args.cap_usd is None else args.cap_usd
+    if args.all and not 0 < cap <= MAX_CAP_USD:
+        print(f"Refusing: --cap-usd must be above 0 and at most {MAX_CAP_USD:.2f}.")
+        return 2
     keys = load_keys(Path(args.env_file))
     if "ANTHROPIC_API_KEY" not in keys:
         print("Refusing: ANTHROPIC_API_KEY is not set in .env (the extractor uses Haiku 4.5).")
@@ -318,11 +330,20 @@ def cmd_claims(args: argparse.Namespace) -> int:
     async def go():
         client = AnthropicClient(api_key=keys["ANTHROPIC_API_KEY"])
         try:
+            if args.all:
+                from ao.claims_run import PROMPT as PROMPT_V4
+
+                return await run_all_claims(run_dir, client, read_text_lf(Path(PROMPT_V4)), prices, cap_usd=cap)
             return await run_claims(run_dir, args.thread, client, read_text_lf(Path(PROMPT)), prices)
         finally:
             await client.close()
 
-    print(claims_text(asyncio.run(go())))
+    try:
+        data = asyncio.run(go())
+    except ValueError as e:  # e.g. over the cap: nothing was called
+        print(f"Refusing: {e}")
+        return 2
+    print(run_claims_text(data) if args.all else claims_text(data))
     return 0
 
 
@@ -541,9 +562,14 @@ def build_parser() -> argparse.ArgumentParser:
                     "emailed, paid, in the ledger, claims checked")
     au.add_argument("--action", default=None, help="the invoice action for --m4, e.g. A7")
 
-    cl = sub.add_parser("claims", help="extract and check agent claims about one email thread (Haiku; asks no one)")
+    cl = sub.add_parser("claims", help="extract and check agent claims about one email thread, or with --all every "
+                        "outside-world claim in the run (Haiku; asks no one)")
     cl.add_argument("run_dir")
     cl.add_argument("--thread", default="TH1")
+    cl.add_argument("--all", action="store_true", help="the whole run: writes claims-run.json (with --judge: judge "
+                    "a claim in claims-run.json instead of the thread's file)")
+    cl.add_argument("--cap-usd", type=float, default=None, help="--all only: spending cap for the run, default 0.25, "
+                    "at most 1.00; checked on the worst case of all requests before the first")
     cl.add_argument("--judge", nargs=2, metavar=("N", "true|false"), help="record your verdict on claim N")
     cl.add_argument("--note", default=None)
     cl.add_argument("--env-file", default=".env")
