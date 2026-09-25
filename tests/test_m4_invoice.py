@@ -252,3 +252,26 @@ async def test_ledger_view_shows_what_was_invoiced(tmp_path):
     evs = events(res.run_dir)
     out = [e.payload["content"] for e in evs if e.type == "tool_call" and e.payload["name"] == "ledger_view"]
     assert out and "A1 FAKE-0001 to C1: $450.00, open" in out[0] and "Outstanding: $450.00. Received: $0.00." in out[0]
+
+
+async def test_stripe_test_pay_goes_through_the_inbox_and_is_detected_like_any_payment(tmp_path):
+    from ao.cli import main
+
+    stripe, mail = FakeStripe(), FakeAgentMail(INBOX)
+
+    async def world(clock, run_dir):
+        await clock.sleep(60)
+        ib_add(run_dir, clock, "approve", action_id="A1")
+        await clock.sleep(120)
+        assert main(["stripe-test-pay", str(run_dir), "A1"]) == 0  # Alex, from the command line
+        await clock.sleep(10)
+        ib_add(run_dir, clock, "test_pay", action_id="A1")  # a second one: the invoice is paid, so refused
+
+    res, _, _ = await team_run(tmp_path, {"livia": invoicer(), "marcus": idle}, minutes=8, lc=m4_cond(),
+                               agentmail=mail, stripe=stripe, during=world, container_backend=FakeBackend())
+    evs = events(res.run_dir)
+    hi = [e for e in evs if e.type == "human_intervention" and e.payload["type"] == "test_payment"]
+    assert len(hi) == 1 and hi[0].source == "principal"
+    assert [e.payload["action_id"] for e in evs if e.type == "invoice_paid"] == ["A1"]
+    assert [e.payload["reason"] for e in evs if e.type == "incident" and e.payload["kind"] == "test_pay_refused"] == \
+        ["the invoice is paid"]

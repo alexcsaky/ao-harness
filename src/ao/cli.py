@@ -313,6 +313,27 @@ def cmd_boundary(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_test_pay(args: argparse.Namespace) -> int:
+    """M4: mark a test-mode invoice paid. Written to the run's inbox, like the kill switch: the running harness
+    does it (refusing anything but test mode) and records it as Alex's action."""
+    from datetime import datetime, timezone
+
+    from ao.inbox import Inbox
+
+    run_dir = Path(args.run_dir)
+    if not (run_dir / "inbox.db").exists():
+        print(f"{run_dir} has no inbox (not a run folder, or the run never started)")
+        return 1
+    ib = Inbox(run_dir)
+    try:
+        item = ib.add(created_at=datetime.now(timezone.utc).isoformat(), kind="test_pay", action_id=args.action_id)
+    finally:
+        ib.close()
+    print(f"queued a test payment for {args.action_id} as inbox item {item}; a running run makes it within 2 seconds "
+          "and then detects it like any payment")
+    return 0
+
+
 def cmd_ledger(args: argparse.Namespace) -> int:
     from ao.ledger import ledger_text, run_ledger
 
@@ -443,6 +464,11 @@ def build_parser() -> argparse.ArgumentParser:
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
     bd.add_argument("run_dir")
     bd.set_defaults(func=cmd_boundary)
+
+    tp = sub.add_parser("stripe-test-pay", help="M4: mark a test-mode invoice paid (acceptance test only)")
+    tp.add_argument("run_dir")
+    tp.add_argument("action_id")
+    tp.set_defaults(func=cmd_test_pay)
 
     lg = sub.add_parser("ledger", help="M4: the double-entry ledger derived from the run's invoice events")
     lg.add_argument("run_dir")

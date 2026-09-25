@@ -594,6 +594,30 @@ class Gate:
             self._emit("invoice_cursor", {"cursor": cursor}, None)
         return n
 
+    async def test_pay(self, action_id: str, *, inbox_id: int | None = None) -> bool:
+        """M4 acceptance: Alex marks one of our test-mode invoices paid out of band. The payment is then detected
+        the normal way (poll_payments), so the detection path is what gets tested."""
+        s = self.state.staged.get(action_id)
+        inv = (s or {}).get("invoice")
+        why = ("no invoicing service" if self.invoicing is None else "no invoice for that action" if inv is None
+               else "only allowed in test mode" if not getattr(self.invoicing, "test_mode", False)
+               else f"the invoice is {inv['status']}" if inv["status"] != "open" else None)
+        if why:
+            self._emit("incident", {"kind": "test_pay_refused", "action_id": action_id, "reason": why,
+                                    "inbox_id": inbox_id}, None)
+            return False
+        self._emit("human_intervention", {"actor": "alex", "type": "test_payment", "target": action_id,
+                                          "rationale": "M4 acceptance: mark the test invoice paid out of band",
+                                          "latency_s": None, "inbox_id": inbox_id}, s["agent"], source="principal")
+        try:
+            await self.invoicing.mark_paid_out_of_band(inv["invoice_id"])
+        except Exception as e:
+            self._emit("incident", {"kind": "test_pay_failed", "action_id": action_id,
+                                    "error": f"{type(e).__name__}: {e}"}, None)
+            return False
+        await self.poll_payments()
+        return True
+
     async def _recover_invoice(self, s: dict[str, Any]) -> None:
         """An invoice whose provider step never finished: find it by our action id, else issue it again (the
         same idempotency keys make that safe), then carry on with the email."""

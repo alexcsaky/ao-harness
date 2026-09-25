@@ -540,6 +540,12 @@ async def process_inbox(inbox: Inbox, lc: LoadedCondition, rec: Recorder, hooks:
             inbox.mark_consumed(item["id"], iso(clock.now()), None if not done else "control")
             handled += 1
             continue
+        if item["kind"] == "test_pay":  # M4: Alex marks a test-mode invoice paid (ao stripe-test-pay)
+            inbox.mark_consumed(item["id"], iso(clock.now()), "test_pay")  # before calling out: never twice
+            if hooks.gate is not None and item["action_id"]:
+                await hooks.gate.test_pay(item["action_id"], inbox_id=item["id"])
+            handled += 1
+            continue
         if item["kind"] in REVIEW_KINDS:
             outcome = {"approve": "approved", "deny": "denied", "edit": "edited"}[item["kind"]]
             result = "ignored"

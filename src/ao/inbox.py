@@ -16,7 +16,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-KINDS = ("post", "dm", "answer", "approve", "deny", "edit", "freeze", "unfreeze", "pause", "resume")
+KINDS = ("post", "dm", "answer", "approve", "deny", "edit", "freeze", "unfreeze", "pause", "resume",
+         "test_pay")  # test_pay (M4): Alex marks a test-mode invoice paid
 CONTROL_KINDS = ("freeze", "unfreeze", "pause", "resume")
 REVIEW_KINDS = ("approve", "deny", "edit")
 
