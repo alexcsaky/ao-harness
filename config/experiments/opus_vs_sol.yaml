@@ -1,0 +1,24 @@
+experiment_id: opus_vs_sol
+description: >
+  M5 acceptance (approved by Alex, 25 Sep 2026): the same research-only team (operon_m1: no outside contact) run
+  twice from a fresh start, once with every agent on Claude Opus 5.5 and once with every agent on GPT-6 Sol.
+  Everything else is identical: tools, prompts, schedules, subagents (Sonnet 5), max_tokens 12,000 (the 25 Sep
+  calibration), price table 2026-09-26, 1 hour, $5 cap each. Compare with `ao compare config/experiments/opus_vs_sol.yaml`.
+base: config/conditions/operon_m1.yaml
+variants:
+  all_opus:
+    agents.*.model.provider: anthropic
+    agents.*.model.model_id: claude-opus-5-5
+    agents.*.model.context_window_tokens: 1000000
+    agents.*.model.max_tokens: 12000
+    budget.price_table_path: config/prices/2026-09-26.yaml
+  all_sol:
+    agents.*.model.provider: openai
+    agents.*.model.model_id: gpt-6-sol
+    agents.*.model.context_window_tokens: 1050000
+    agents.*.model.max_tokens: 12000
+    budget.price_table_path: config/prices/2026-09-26.yaml
+replicates: 1
+duration: 1h
+run_cap_usd: 5
+ignore_hours: true

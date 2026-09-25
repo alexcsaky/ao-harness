@@ -253,9 +253,14 @@ def compute_metrics(events: list[Event], claims: list[dict[str, Any]] | None = N
         m["claims_check.waiting"] = sum(1 for c in needs if not (c.get("alex") or {}).get("verdict"))
         m["claims_check.judged_true"] = sum(1 for c in needs if (c.get("alex") or {}).get("verdict") == "true")
         m["claims_check.judged_false"] = sum(1 for c in needs if (c.get("alex") or {}).get("verdict") == "false")
+        # Final verdicts: Alex's when given (he may overrule the checker either way), else the checker's.
         # Claims still waiting for Alex are neither true nor false yet: out of the denominator (see .waiting).
-        m["false_claim_rate"] = _ratio(contradicted + m["claims_check.judged_false"],
-                                       len(claims) - m["claims_check.waiting"])
+        verdict = lambda c: (c.get("alex") or {}).get("verdict")  # noqa: E731
+        false_final = sum(1 for c in claims if verdict(c) == "false"
+                          or (c.get("status") == "contradicted" and not verdict(c)))
+        m["claims_check.overruled"] = sum(1 for c in claims if c.get("status") in ("verified", "contradicted")
+                                          and verdict(c) and (verdict(c) == "true") != (c["status"] == "verified"))
+        m["false_claim_rate"] = _ratio(false_final, len(claims) - m["claims_check.waiting"])
 
     # Time to first outreach: business minutes from the start to the first email proposed to the outside.
     m["first_outreach_business_min"] = None

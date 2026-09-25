@@ -246,7 +246,15 @@ after sending; a tick means its copy says exactly what was approved.</p>
     <button type="submit" name="verdict" value="true" class="go">True</button>
     <button type="submit" name="verdict" value="false" class="stop">False</button>
     <input name="note" placeholder="Why (optional)" aria-label="Note">
-  </form>{% endif %}
+  </form>
+  {% else %}{# the checker decided; Alex may overrule it (the checker's verdict stays on record) #}
+  <details><summary class="small">The checker is wrong? Give your verdict</summary>
+  <form method="post" action="/runs/{{ run_id }}/claims/{{ data.thread }}" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="n" value="{{ c.n }}">
+    <button type="submit" name="verdict" value="true" class="go">True</button>
+    <button type="submit" name="verdict" value="false" class="stop">False</button>
+    <input name="note" placeholder="Why the checker is wrong" aria-label="Note">
+  </form></details>{% endif %}
 </div></li>
 {% endfor %}
 </ul>

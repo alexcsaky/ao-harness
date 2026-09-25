@@ -357,8 +357,9 @@ def claims_verdict(run_dir: Path, thread_id: str) -> tuple[bool, str]:
     pr = data.get("problems") or {}
     incomplete = bool(data["items"]) and ("extraction" not in data or pr.get("parse_error") or pr.get("dropped")
                                           or pr.get("stop_reason"))
-    wrong = [c for c in data["claims"] if c["status"] == "contradicted"
-             or (c.get("alex") or {}).get("verdict") == "false"]
+    # Alex's verdict, when given, is final: it can overrule the checker either way (the checker's stays on record).
+    wrong = [c for c in data["claims"] if (c.get("alex") or {}).get("verdict") == "false"
+             or (c["status"] == "contradicted" and not c.get("alex"))]
     open_ = [c for c in data["claims"] if c["status"] == "needs_you" and not c.get("alex")]
     return (not wrong and not open_ and not incomplete,
             (f"EXTRACTION INCOMPLETE: {pr}\n" if incomplete else "")

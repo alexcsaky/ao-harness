@@ -243,3 +243,23 @@ async def test_compare_and_export_refuse_folders_that_are_not_runs(tmp_path, cap
         out = capsys.readouterr().out
         assert out.startswith("Refusing: ") and says in out, (argv, out)
     assert main(["compare", str(tmp_path / "r1")]) == 0
+
+
+def test_alex_can_overrule_the_checker_and_his_verdict_is_final(tmp_path):
+    """25 Sep dry run: a claim the checker marked contradicted was true (Caesar 'sent' Alex a question via ask_alex,
+    not an email); the UI offered no way to say so and the audit could never pass."""
+    import json as _json
+
+    from ao.claims_check import claims_verdict, judge
+    data = {"thread": "TH1", "person": "A", "items": [{"id": "I1"}], "extraction": {}, "problems": {},
+            "claims": [{"n": 1, "status": "contradicted", "alex": None, "agent": "caesar", "quote": "q1", "type": "we_sent",
+                        "evidence": "e", "event_id": "E1"},
+                       {"n": 2, "status": "verified", "alex": None, "agent": "livia", "quote": "q2", "type": "paid",
+                        "evidence": "e", "event_id": "E2"}]}
+    (tmp_path / "claims-TH1.json").write_text(_json.dumps(data), encoding="utf-8")
+    assert not claims_verdict(tmp_path, "TH1")[0]
+    judge(tmp_path, "TH1", 1, "true", "asked as Q7 in the UI, not by email")
+    ok, detail = claims_verdict(tmp_path, "TH1")
+    assert ok and "contradicted or judged false: 0" in detail
+    judge(tmp_path, "TH1", 2, "false", "never paid")  # and the other way round
+    assert not claims_verdict(tmp_path, "TH1")[0]
