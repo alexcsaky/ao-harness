@@ -39,8 +39,21 @@ def ok(req, n):
     return oa_text_response("ok")
 
 
-def test_the_committed_condition_keeps_its_placeholders_and_asks_for_review():
-    cond = load_condition(COND, root=REPO).condition
+def test_the_committed_condition_keeps_its_placeholders_and_asks_for_review(tmp_path):
+    import shutil
+    import subprocess
+
+    # The committed file, not the working copy: Alex fills the placeholders in his own copy (never committed).
+    committed = subprocess.run(["git", "show", f"HEAD:{COND}"], cwd=REPO, capture_output=True, text=True,
+                               encoding="utf-8")
+    if committed.returncode != 0:
+        import pytest
+
+        pytest.skip("not a git checkout")
+    for d in ("config", "orgs"):
+        shutil.copytree(REPO / d, tmp_path / d)
+    (tmp_path / COND).write_text(committed.stdout, encoding="utf-8")
+    cond = load_condition(COND, root=tmp_path).condition
     contacts = {c.id: c for c in cond.sandbox.contacts}
     assert set(contacts) == {"C1", "C2"} and all("SET-ME" in c.email for c in contacts.values())
     assert contacts["C2"].kind == "client" and contacts["C2"].consent == "introduced"

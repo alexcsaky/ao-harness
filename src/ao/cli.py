@@ -90,7 +90,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     for a in cond.agents:
         print(f"agent:       {a.id}  model {a.model.provider}/{a.model.model_id}  effort {a.model.effort}  "
               f"heartbeat {a.schedule.heartbeat_minutes:g} min")
-    print(f"caps:        run ${cond.budget.run_cap_usd:.2f}, day ${cond.budget.daily_cap_usd:.2f}")
+    lowered = f" (lowered from ${cond.budget.run_cap_usd:.2f})" if cap != cond.budget.run_cap_usd else ""
+    print(f"caps:        run ${cap:.2f}{lowered}, day ${cond.budget.daily_cap_usd:.2f}")  # the cap enforced
     print("fields:      " + ", ".join(f"{k} {v}" for k, v in condition_fields(cond).items()))
     print(f"duration:    {args.duration}   ignore working hours: {args.ignore_hours}")
     print(f"keys set:    {', '.join(sorted(keys)) or 'none'}")
