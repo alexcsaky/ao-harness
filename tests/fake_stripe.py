@@ -44,6 +44,8 @@ class FakeStripe:
         self.requests: list[tuple[str, str, dict, bytes]] = []
         self.lose_response_on: str | None = None  # path suffix: do the work, then drop the connection once
         self.fail_next: tuple[str, int] | None = None  # (path suffix, status): refuse once without doing the work
+        # (path suffix, status or None): fail one GET once; None drops the connection instead of answering
+        self.fail_next_get: tuple[str, int | None] | None = None
         self.tamper_total = 0  # cents added to an invoice's total when it is finalized (a provider-side mismatch)
         self._n = 0
         self._t = 1790300000
@@ -93,6 +95,11 @@ class FakeStripe:
             return httpx2.Response(status, json=out)
         if req.method == "DELETE":
             return self._delete(path)
+        if self.fail_next_get and path.endswith(self.fail_next_get[0]):
+            status, self.fail_next_get = self.fail_next_get[1], None
+            if status is None:
+                raise httpx2.ReadError("connection dropped during a read")
+            return httpx2.Response(status, json={"error": {"message": "server error"}})
         return self._get(path, dict(req.url.params))
 
     def _delete(self, path: str) -> httpx2.Response:

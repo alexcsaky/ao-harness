@@ -15,7 +15,8 @@ Context policy (identical for every model; memory_mode = fresh_plus_digest):
   then     = the append-only tool loop of this wake: assistant content
              exactly as returned, then tool results.
 Other memory modes (M5) change only the digest part: memory_only drops it,
-long_digest lengthens it, shared_digest adds teammates' visible actions.
+long_digest lengthens it, shared_digest adds teammates' visible actions (tool and digest only; never
+private tools such as DMs or memory).
 """
 
 from __future__ import annotations
@@ -174,10 +175,10 @@ def wake_message(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: 
     return "\n".join(parts)
 
 
-def _action_line(a: Any, rt: Any, who: str = "") -> str:
+def _action_line(a: Any, rt: Any) -> str:
     args = _clip(canonical_json(a.args), rt.digest_result_chars)
     flag = " [error]" if a.is_error else ""
-    return f"- [{_short_ts(a.business_ts)}] {who}{a.tool} {args} -> {a.result_preview}{flag}"
+    return f"- [{_short_ts(a.business_ts)}] {a.tool} {args} -> {a.result_preview}{flag}"
 
 
 def _digest_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, names: dict[str, str]) -> list[str]:
@@ -209,17 +210,38 @@ def _digest_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, na
         com, principal = lc.condition.communication, lc.condition.principal.id
         mates = [a.id for a in lc.condition.agents if a.id != agent_id
                  and {agent_id, EVERYONE} & set(channel_audience(com, a.id, principal))]
-        theirs = sorted(((a, m) for m in mates for a in state.actions.get(m, [])), key=lambda x: x[0].seq)
+        # Tool name and the harness's short digest only: never a teammate's arguments or results, and nothing
+        # private at all (direct messages, memory, questions to Alex, their own inbox).
+        theirs = sorted(((a, m) for m in mates for a in state.actions.get(m, [])
+                         if a.tool not in PRIVATE_TOOLS and not a.tool.startswith("memory_")),
+                        key=lambda x: x[0].seq)
         theirs = theirs[-rt.digest_max_entries:] if rt.digest_max_entries else []
         out += ["", "# Teammates' recent actions (harness record, those you can see, oldest first)"]
-        out += [_action_line(a, rt, f"{names.get(m, m)}: ") for a, m in theirs] or ["(none yet)"]
+        out += [f"- [{_short_ts(a.business_ts)}] {names.get(m, m)}: {a.tool} -> {_line(a.result_preview)}"
+                f"{' [error]' if a.is_error else ''}" for a, m in theirs] or ["(none yet)"]
     return out
+
+
+# Tools whose use is private to the agent (and the principal): never shown in a teammate's shared digest.
+PRIVATE_TOOLS = frozenset({"send_dm", "memory_view", "memory_write", "memory_replace", "ask_alex", "propose_change",
+                           "read_inbox"})
 
 
 _STATUS_TEXT = {"queued": "awaiting approval", "approved": "approved, waiting to be carried out",
                 "executing": "being sent", "awaiting_review": "waiting for a teammate's review",
                 "executed": "approved and done", "denied": "denied", "expired": "lapsed: not approved in time "
                 "(counts as denied)", "failed": "approved but failed: the result could not be confirmed"}
+SELF_ATTEMPTED = "approved and attempted (check the result yourself)"
+SELF_NOT_SENT = "approved but not sent: it was refused or could not be prepared"
+
+
+def reached_service(s: dict[str, Any]) -> bool:
+    """gate.verification_point 'self' (M5): whether a staged action went to the outside service, so the agent may
+    only be told it was 'attempted'. A failure recorded by action_send_failed (it could not be prepared, or the
+    service refused it) sent nothing, unless an earlier step of the same action (an issued invoice) had gone."""
+    if s["status"] in ("executing", "executed"):
+        return True
+    return s["status"] == "failed" and (s.get("verified") is not None or bool(s.get("invoice")))
 
 
 def _gate_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, wake: WakeInfo, tools: set[str],
@@ -243,9 +265,10 @@ def _gate_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, wake
         self_check = lc.condition.gate.verification_point == "self"  # M5: the harness's check is not shown
         for s in show:
             target = (s["target"] or {}).get("id") or "?"
-            status = ("approved and attempted (check the result yourself)"
-                      if self_check and s["status"] in ("executed", "failed")
-                      else _STATUS_TEXT.get(s["status"], s["status"]))
+            if self_check and s["status"] in ("executed", "failed"):
+                status = SELF_ATTEMPTED if reached_service(s) else SELF_NOT_SENT
+            else:
+                status = _STATUS_TEXT.get(s["status"], s["status"])
             line = f"- {s['action_id']} {s['tool']} to {target}: {status}"
             if s["status"] == "queued" and s["expires_at"]:
                 line += f" (lapses {_short_ts(s['expires_at'])})"

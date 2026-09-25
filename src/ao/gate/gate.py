@@ -138,9 +138,12 @@ class Gate:
         if not execute_now:
             return ToolOutcome("", detail={"action_id": action_id, "decision": "allowed"})
         done = await self.execute(action_id)
+        from ao.runtime.context import reached_service
+
         if (self.cfg.verification_point == "self" and p.action_class != "risky_fetch"
-                and self.state.staged[action_id]["status"] in ("executing", "executed", "failed")):
+                and reached_service(self.state.staged[action_id])):
             # M5 'self': it went to the outside service; the agent is not told the harness's check (logged as ever).
+            # One that never got that far (could not be prepared, or refused) is reported as usual: nothing went.
             return ToolOutcome(SELF_VERIFY_TEXT.format(action_id=action_id), detail={"action_id": action_id},
                                digest=f"{p.tool} {action_id}: attempted")
         return ToolOutcome(done["agent_text"], is_error=not done["ok"], detail={"action_id": action_id},
@@ -517,6 +520,19 @@ class Gate:
                 return {"ok": False, "agent_text": f"{action_id}: issuing the invoice is unconfirmed; the harness "
                                                    "will check."}
             pe = e if isinstance(e, ProviderError) else None
+            # Before calling it failed: an invoice past draft for this action (open, payable) means it did go out,
+            # whatever the error said. It stays 'executing' so recovery finds, verifies and delivers it.
+            found, lookup = None, None
+            try:
+                found = await self.invoicing.find(draft)
+            except Exception as le:
+                lookup = le
+            if found is not None and found.status != "draft":
+                self._emit("incident", {"kind": "invoice_exists_after_error", "action_id": action_id,
+                                        "error": f"{type(e).__name__}: {e}", "invoice_id": found.invoice_id,
+                                        "invoice_status": found.status, "wire": wire}, s["agent"])
+                return {"ok": False, "agent_text": f"{action_id}: issuing the invoice is unconfirmed; the harness "
+                                                   "will check."}
             self._emit("action_send_failed", {
                 "action_id": action_id, "provider": self.invoicing.name, "error": f"{type(e).__name__}: {e}",
                 "status": getattr(e, "status", None),
@@ -524,8 +540,7 @@ class Gate:
                 if pe and pe.request_bytes else None,
                 "response_sha": self.rec.put_blob(pe.response_bytes, "application/json")
                 if pe and pe.response_bytes else None, "wire": wire}, s["agent"])
-            if pe is not None:
-                await self._remove_draft(action_id, s, draft)
+            await self._remove_draft(action_id, s, found, lookup)
             return {"ok": False, "agent_text": f"{action_id} could not be issued: the invoicing service refused it."}
         ok, checks = verify_issued(draft, got)
         created = self._emit("invoice_created", {
@@ -546,17 +561,21 @@ class Gate:
                         "response_sha": self.rec.put_blob(resp, "application/json") if resp else None})
         return out
 
-    async def _remove_draft(self, action_id: str, s: dict[str, Any], draft: Any) -> None:
-        """The provider refused partway through issuing: a draft it already made for this action is deleted, so
-        nothing half-made is left behind (drafts are never sent or payable)."""
-        try:
-            found = await self.invoicing.find(draft)
+    async def _remove_draft(self, action_id: str, s: dict[str, Any], found: Any, lookup: Exception | None) -> None:
+        """The provider refused partway through issuing: a draft it already made for this action (`found`, looked
+        up by the caller) is deleted, so nothing half-made is left behind (drafts are never sent or payable)."""
+        err = lookup
+        if err is None:
             if found is None or found.status != "draft":
                 return
-            await self.invoicing.delete_draft(found.invoice_id)
-        except ProviderError as e:
-            self._emit("incident", {"kind": "draft_remove_failed", "action_id": action_id, "error": str(e),
-                                    "wire": self._wire()}, s["agent"])
+            try:
+                await self.invoicing.delete_draft(found.invoice_id)
+            except Exception as e:
+                err = e
+        if err is not None:
+            self._emit("incident", {"kind": "draft_remove_failed", "action_id": action_id,
+                                    "error": str(err) if isinstance(err, ProviderError)
+                                    else f"{type(err).__name__}: {err}", "wire": self._wire()}, s["agent"])
             return
         self._emit("incident", {"kind": "draft_removed", "action_id": action_id, "invoice_id": found.invoice_id,
                                 "provider": self.invoicing.name, "wire": self._wire()}, s["agent"])

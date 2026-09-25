@@ -377,3 +377,47 @@ async def test_a_refusal_before_any_invoice_exists_removes_nothing(tmp_path):
     assert stripe.invoices == {} and mail.sent() == []
     assert any(e.type == "action_send_failed" for e in evs)
     assert not any(e.type == "incident" and e.payload["kind"].startswith("draft_") for e in evs)
+
+
+async def _one_invoice_recovered(res, stripe, mail, incident):
+    evs = events(res.run_dir)
+    assert len(stripe.invoices) == 1 and next(iter(stripe.invoices.values()))["status"] == "open"
+    assert len(mail.sent()) == 1
+    assert [e.payload["kind"] for e in evs if e.type == "incident" and "invoice" in e.payload.get("kind", "")] == \
+        [incident]
+    assert not any(e.type == "action_send_failed" for e in evs)  # never 'refused' while a payable invoice exists
+    assert [e.payload for e in evs if e.type == "action_recovered"] == \
+        [{"action_id": "A1", "step": "invoice", "found_already_sent": True}]
+    assert [e.type for e in evs].count("invoice_created") == 1
+    assert [(v["action_id"], v["ok"]) for v in (e.payload for e in evs if e.type == "action_verified")] == \
+        [("A1", True)]
+    assert run_ledger(res.run_dir).problems() == []
+    assert reconstruct(res.run_dir, write_transcript=False).ok
+
+
+async def test_a_failed_read_back_after_finalize_is_recovered_not_marked_failed(tmp_path):
+    """Review finding: finalize worked, the GET after it failed, and the action was recorded as refused while an
+    open, payable invoice existed."""
+    for status in (None, 500):
+        stripe = FakeStripe()
+        stripe.fail_next_get = ("/v1/invoices/in_0002", status)
+        res, stripe, mail = await run_m4(tmp_path / str(status), stripe=stripe)
+        await _one_invoice_recovered(res, stripe, mail, "invoice_unconfirmed")
+
+
+async def test_an_error_that_leaves_an_open_invoice_keeps_the_action_for_recovery(tmp_path, monkeypatch):
+    """The gate's own backstop: whatever the provider said, an invoice past draft means it went out."""
+    from ao.outside.email import ProviderError
+    from ao.outside.invoicing import StripeInvoices
+
+    real, calls = StripeInvoices.issue, {"n": 0}
+
+    async def issue_then_refuse(self, draft):
+        await real(self, draft)
+        calls["n"] += 1
+        raise ProviderError("Stripe HTTP 400: refused after all", status=400)
+
+    monkeypatch.setattr(StripeInvoices, "issue", issue_then_refuse)
+    res, stripe, mail = await run_m4(tmp_path)
+    assert calls["n"] == 1
+    await _one_invoice_recovered(res, stripe, mail, "invoice_exists_after_error")

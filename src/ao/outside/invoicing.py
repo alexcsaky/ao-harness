@@ -19,14 +19,18 @@ Stripe, as plain REST over httpx2 (form-encoded bodies; the bytes we send are th
   DELETE /v1/invoices/{id}                a draft left behind when Stripe refused partway through issuing
 Every POST carries an Idempotency-Key (<run>.<action>.<step>; Stripe replays the first result for 24 h or more)
 and metadata[ao_action_id].
-`StripeInvoices.wire` holds the exact bytes of the most recent issue()/resume()/fetch()/find()/delete_draft()
-sequence (method, path, request body, status, response body) for the gate to store as blobs. It never holds a
-header: the key only ever travels in the Authorization header.
+`StripeInvoices.wire` holds the exact bytes of the calling task's most recent issue()/resume()/fetch()/find()/
+delete_draft() sequence (method, path, request body, status, response body) for the gate to store as blobs; it
+is kept per task, so the payment poller never mixes its calls into an invoice's. It never holds a header: the
+key only ever travels in the Authorization header.
+Once finalize has been sent, any later failure in issue()/resume() is sent_unknown: an open, payable invoice may
+exist, so the gate must look for it rather than call the action refused.
 """
 
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlencode
@@ -37,6 +41,8 @@ from ao.outside.email import ProviderError
 
 STRIPE_API = "https://api.stripe.com"
 STRIPE_VERSION = "2026-08-26.dahlia"  # pinned so a Stripe upgrade can't change what we read back
+# StripeInvoices.wire: the current task's call sequence (see the class).
+_WIRE: ContextVar[list[tuple[str, str, bytes, int | None, bytes]] | None] = ContextVar("ao_stripe_wire", default=None)
 
 
 @dataclass
@@ -156,8 +162,25 @@ class StripeInvoices:
             raise ValueError("STRIPE_API_KEY is not a test key (sk_test_/rk_test_); this condition only allows test mode")
         self.http, self.key, self.base, self.timeout = http, key, (base or STRIPE_API).rstrip("/"), timeout
         self.test_mode = is_test_key(key)
-        # (method, path with query, request body, response status or None, response body): no headers, ever
-        self.wire: list[tuple[str, str, bytes, int | None, bytes]] = []
+
+    @property
+    def wire(self) -> list[tuple[str, str, bytes, int | None, bytes]]:
+        """(method, path with query, request body, response status or None, response body) of the current task's
+        most recent call sequence: no headers, ever. Per task (a ContextVar), so the payment poller, a separate
+        task, can never reset or add to the calls of an issue() that is still in flight."""
+        return _WIRE.get() or []
+
+    @staticmethod
+    def _start_wire() -> None:
+        _WIRE.set([])
+
+    @staticmethod
+    def _record(entry: tuple[str, str, bytes, int | None, bytes]) -> None:
+        w = _WIRE.get()
+        if w is None:
+            w = []
+            _WIRE.set(w)
+        w.append(entry)
 
     async def _call(self, method: str, path: str, data: dict[str, Any] | None = None, *, idem: str | None = None,
                     params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -172,10 +195,10 @@ class StripeInvoices:
             r = await self.http.request(method, f"{self.base}{path}", content=body, headers=h, params=params,
                                         timeout=self.timeout)
         except httpx2.HTTPError as e:
-            self.wire.append((method, shown, body or b"", None, b""))
+            self._record((method, shown, body or b"", None, b""))
             raise ProviderError(f"network error ({type(e).__name__})", sent_unknown=method == "POST",
                                 request_bytes=body or b"") from None
-        self.wire.append((method, shown, body or b"", r.status_code, r.content))
+        self._record((method, shown, body or b"", r.status_code, r.content))
         if r.status_code >= 300:
             raise ProviderError(f"Stripe HTTP {r.status_code}: {r.text[:300]}", status=r.status_code,
                                 sent_unknown=method == "POST" and r.status_code >= 500, request_bytes=body or b"",
@@ -191,7 +214,7 @@ class StripeInvoices:
         return c["id"]
 
     async def issue(self, draft: InvoiceDraft) -> IssuedInvoice:
-        self.wire = []
+        self._start_wire()
         cus = await self._customer(draft)
         # ao_idem (<run>.<action>) identifies this action uniquely: action ids restart at A1 in every run.
         meta = {"ao_action_id": draft.action_id, "ao_idem": draft.idem, "ao_contact_id": draft.client_id}
@@ -211,18 +234,24 @@ class StripeInvoices:
                 idem=f"{draft.idem}.line{i}")
         await self._call("POST", f"/v1/invoices/{invoice_id}/finalize", {"auto_advance": False},
                          idem=f"{draft.idem}.finalize")
-        return await self._fetch(invoice_id)
+        try:
+            return await self._fetch(invoice_id)
+        except Exception as e:
+            # Finalized: an open, payable invoice exists, whatever went wrong reading it back. Never 'refused':
+            # the action stays executing and recovery finds, verifies and delivers it.
+            raise ProviderError(f"invoice finalized but not read back: {type(e).__name__}: {e}",
+                                status=getattr(e, "status", None), sent_unknown=True) from None
 
     async def resume(self, draft: InvoiceDraft, found: IssuedInvoice) -> IssuedInvoice:
         """A draft left by a crash mid-issue: add the lines it lacks (by our line number), then finalize.
         Works after the idempotency keys have been pruned too."""
-        self.wire = []
+        self._start_wire()
         lines = await self._call("GET", f"/v1/invoices/{found.invoice_id}/lines", params={"limit": 100})
         have = {int(m["ao_line"]) for l in lines.get("data", []) if "ao_line" in (m := l.get("metadata") or {})}
         return await self._lines_and_finalize(draft, found.customer_id, found.invoice_id, have=have)
 
     async def fetch(self, invoice_id: str) -> IssuedInvoice:
-        self.wire = []
+        self._start_wire()
         return await self._fetch(invoice_id)
 
     async def _fetch(self, invoice_id: str) -> IssuedInvoice:
@@ -246,7 +275,7 @@ class StripeInvoices:
     async def find(self, draft: InvoiceDraft) -> IssuedInvoice | None:
         """After a crash: our invoice, if it exists, found by metadata among the customer's invoices (the list
         endpoint reads its own writes; Search does not)."""
-        self.wire = []
+        self._start_wire()
         customers =[draft.customer_ref] if draft.customer_ref else [
             c["id"] for c in (await self._call("GET", "/v1/customers", params={"email": draft.client_email,
                                                                              "limit": 100})).get("data", [])]
@@ -259,7 +288,7 @@ class StripeInvoices:
 
     async def delete_draft(self, invoice_id: str) -> None:
         """Remove a draft invoice (Stripe deletes drafts only: an open invoice has to be voided instead)."""
-        self.wire = []
+        self._start_wire()
         await self._call("DELETE", f"/v1/invoices/{invoice_id}")
 
     async def pdf(self, issued: IssuedInvoice) -> bytes | None:
@@ -273,7 +302,7 @@ class StripeInvoices:
 
     async def payments_since(self, cursor: int | None) -> tuple[list[Payment], int | None]:
         """invoice.paid events after `cursor` (unix seconds), oldest first; the new cursor is the newest seen."""
-        self.wire = []
+        self._start_wire()
         params: dict[str, Any] = {"type": "invoice.paid", "limit": 100}
         if cursor:  # look back 10 minutes: an event in the cursor's own second, or listed late, is not missed
             params["created[gt]"] = cursor - 600  # (the caller drops what it has already recorded)
@@ -296,13 +325,13 @@ class StripeInvoices:
     async def mark_paid_out_of_band(self, invoice_id: str) -> IssuedInvoice:
         if not self.test_mode:
             raise ValueError("marking an invoice paid is only allowed in test mode")
-        self.wire = []
+        self._start_wire()
         await self._call("POST", f"/v1/invoices/{invoice_id}/pay", {"paid_out_of_band": True},
                          idem=f"ao-test-pay.{invoice_id}")
         return await self._fetch(invoice_id)
 
     async def void(self, invoice_id: str) -> IssuedInvoice:
-        self.wire = []
+        self._start_wire()
         await self._call("POST", f"/v1/invoices/{invoice_id}/void", {}, idem=f"ao-void.{invoice_id}")
         return await self._fetch(invoice_id)
 

@@ -150,3 +150,52 @@ async def test_find_matches_this_runs_action_not_an_older_runs_a1():
     fake = FakeStripe()
     await stripe(fake).issue(draft(idem="old-run.A7"))
     assert await stripe(fake).find(draft(idem="new-run.A7")) is None
+
+
+async def test_wire_capture_is_per_call_sequence_even_with_the_payment_poller_interleaved():
+    """Review finding: payments_since (the poller, a separate task) used to reset the shared wire mid-issue."""
+    import asyncio
+
+    fake = FakeStripe()
+    in_finalize, release = asyncio.Event(), asyncio.Event()
+
+    async def handler(req):
+        if req.url.path.endswith("/finalize"):
+            in_finalize.set()
+            await release.wait()
+        return fake.handle(req)
+
+    prov = StripeInvoices(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), KEY, base=BASE)
+
+    async def issuing():
+        got = await prov.issue(draft())
+        return got, list(prov.wire)
+
+    async def polling():
+        await prov.payments_since(None)
+        return list(prov.wire)
+
+    issue_task = asyncio.create_task(issuing())
+    await in_finalize.wait()
+    poll_wire = await asyncio.create_task(polling())  # runs to completion while issue() waits on finalize
+    release.set()
+    got, wire = await issue_task
+    assert got.status == "open"
+    assert [(m, p.split("?")[0].replace(got.invoice_id, "ID")) for m, p, *_ in wire] == [
+        ("POST", "/v1/customers"), ("POST", "/v1/invoices"), ("POST", "/v1/invoiceitems"),
+        ("POST", "/v1/invoiceitems"), ("POST", "/v1/invoices/ID/finalize"), ("GET", "/v1/invoices/ID"),
+        ("GET", "/v1/invoices/ID/lines")]
+    assert [(m, p.split("?")[0]) for m, p, *_ in poll_wire] == [("GET", "/v1/events")]
+
+
+@pytest.mark.parametrize("status", [None, 500])
+async def test_a_failed_read_back_after_finalize_is_unconfirmed_not_refused(status):
+    fake = FakeStripe()
+    fake.fail_next_get = ("/v1/invoices/in_0002", status)  # finalize worked; reading the invoice back fails
+    prov = stripe(fake)
+    with pytest.raises(ProviderError) as e:
+        await prov.issue(draft())
+    assert e.value.sent_unknown  # an open, payable invoice exists: the gate must look for it
+    assert [i["status"] for i in fake.invoices.values()] == ["open"]
+    found = await prov.find(draft())
+    assert found is not None and found.status == "open" and verify_issued(draft(), found)[0]

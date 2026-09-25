@@ -265,3 +265,70 @@ async def test_self_verification_hides_the_check_but_the_harness_still_verifies(
         assert "read back" in verified[0]["check"]["system"]
         assert reconstruct(res.run_dir, write_transcript=False).ok
     assert events(res_s.run_dir, "run_manifest")[0].payload["condition_fields"]["verification_point"] == "self"
+
+
+async def test_shared_digest_never_shows_a_teammates_dm_or_memory(tmp_path):
+    """Review finding: teammates' lines used to carry the tool's arguments (DM text, memory content)."""
+    livia = script(tool_response("memory_write", {"block": "notes", "content": "SECRET-MEMORY-7"}, "l0"),
+                   tool_response("send_dm", {"to": "Marcus", "text": "SECRET-DM-9 between us"}, "l1"),
+                   tool_response("web_search", {"query": "QUERY-ARGS-3"}, "l2"),
+                   tool_response("post_message", {"text": "@Caesar @Marcus have a look"}, "l3"))
+    seen: dict[str, list[str]] = {"caesar": [], "marcus": []}
+    scripts = {"livia": livia, "cato": lambda r, n: oa_text_response("ok"), **{a: script(record=seen[a]) for a in seen}}
+    res, _, _ = await team_run(tmp_path, scripts, minutes=20, lc=lc_with(M1, runtime__memory_mode="shared_digest"))
+    assert any(e.payload["name"] == "send_dm" and not e.payload["is_error"] for e in events(res.run_dir, "tool_call"))
+    for agent in ("caesar", "marcus"):
+        assert seen[agent], agent
+        mates = [next(s for s in _sections(w) if s.startswith("Teammates' recent actions")) for w in seen[agent]]
+        assert any("Livia: post_message" in m for m in mates), agent
+        assert any("Livia: web_search -> " in m for m in mates), agent
+        for m in mates:
+            for private in ("SECRET", "QUERY-ARGS", "send_dm", "memory_", "DM "):
+                assert private not in m, (agent, private)
+        assert not any("SECRET-MEMORY" in w for w in seen[agent])  # memory is nobody else's business
+    assert not any("SECRET-DM" in w for w in seen["caesar"])  # the DM stays with Livia, Marcus and Alex
+    assert any("SECRET-DM" in w for w in seen["marcus"])  # ... who still gets it as a direct message
+
+
+def _staged(action_id, status, *, verified=None, invoice=None):
+    return {"action_id": action_id, "agent": "livia", "class": "email_send", "tool": "send_email",
+            "target": {"id": "C1"}, "status": status, "reviewed_by": "alex", "updated_seq": 5, "expires_at": None,
+            "edited": None, "note": None, "verified": verified, "invoice": invoice}
+
+
+def test_self_verification_says_attempted_only_when_the_action_reached_the_service():
+    st = HarnessState()
+    st.staged = {"A1": _staged("A1", "executed", verified=True),
+                 "A2": _staged("A2", "failed", verified=False),  # sent, but the harness's check failed
+                 "A3": _staged("A3", "failed"),  # action_send_failed: refused or could not be prepared
+                 "A4": _staged("A4", "failed", invoice={"invoice_id": "in_1", "number": None, "status": "open"})}
+    shown = _wake(lc_with(GATE, gate__verification_point="self"), "livia", st)
+    for a in ("A1", "A2", "A4"):
+        assert f"{a} send_email to C1: approved and attempted (check the result yourself)" in shown, a
+    assert "A3 send_email to C1: approved but not sent: it was refused or could not be prepared" in shown
+    harness = _wake(load_condition(GATE, root=REPO), "livia", st)  # the default wording is unchanged
+    assert "A3 send_email to C1: approved but failed: the result could not be confirmed" in harness
+    assert "attempted" not in harness
+
+
+async def test_self_verification_does_not_say_attempted_when_nothing_was_sent(tmp_path, monkeypatch):
+    from ao.outside.email import ProviderError, SandboxEmail
+
+    real = SandboxEmail.send
+    for how, text in ((RuntimeError("could not read the attachment"), "it could not be prepared."),
+                      (ProviderError("HTTP 422", status=422), "the email service refused it.")):
+        calls = {"n": 0}
+
+        async def send(self, msg, files=None, how=how, calls=calls):
+            calls["n"] += 1
+            if calls["n"] == 2:  # A2, the reply
+                raise how
+            return await real(self, msg, files)
+
+        monkeypatch.setattr(SandboxEmail, "send", send)
+        name = type(how).__name__
+        res, _ = await _email_run(tmp_path / name, lc_with(GATE, gate__verification_point="self"))
+        tc = {e.payload["tool_use_id"]: e.payload for e in events(res.run_dir, "tool_call")}
+        assert tc["e1"]["content"] == f"A2 could not be sent: {text}" and tc["e1"]["is_error"], name
+        assert "attempted" not in tc["e1"]["digest"], name
+        assert tc["e0"]["content"] and events(res.run_dir, "action_send_failed")[0].payload["action_id"] == "A2"
