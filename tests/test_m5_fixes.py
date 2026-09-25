@@ -263,3 +263,17 @@ def test_alex_can_overrule_the_checker_and_his_verdict_is_final(tmp_path):
     assert ok and "contradicted or judged false: 0" in detail
     judge(tmp_path, "TH1", 2, "false", "never paid")  # and the other way round
     assert not claims_verdict(tmp_path, "TH1")[0]
+
+
+def test_a_continuation_link_is_not_the_end_of_an_unfinished_run():
+    """Seen by the report subagent: run 1v2b6f (no run_stopped; continued 15 h later) showed 15.5 hours."""
+    from types import SimpleNamespace
+
+    from ao.metrics import _segments
+
+    ev = lambda t, ts, **p: SimpleNamespace(type=t, business_ts=ts, payload=p)  # noqa: E731
+    segs = _segments([ev("run_manifest", "2026-09-25T10:00:00-07:00"),
+                      ev("run_started", "2026-09-25T10:00:00-07:00", start="2026-09-25T10:00:00-07:00"),
+                      ev("wake_ended", "2026-09-25T10:50:00-07:00"),
+                      ev("lineage_forward", "2026-09-26T01:30:00-07:00", continued_in="r2")])
+    assert segs[0]["last_ts"] == "2026-09-25T10:50:00-07:00"

@@ -80,7 +80,8 @@ def _segments(events: list[Event]) -> list[dict[str, Any]]:
         if e.type == "run_manifest":
             segs.append({"manifest": e.payload, "start": None, "stop": None, "last_ts": e.business_ts})
         elif segs:
-            segs[-1]["last_ts"] = e.business_ts
+            if e.type != "lineage_forward":  # appended later by the run that continues this one: not its end
+                segs[-1]["last_ts"] = e.business_ts
             if e.type == "run_started":
                 segs[-1]["start"] = _dt(e.payload["start"])
             elif e.type == "run_stopped":
