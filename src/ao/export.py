@@ -1,8 +1,8 @@
 """`ao export`: a run's event log as normalised tables (JSONL or CSV), OTel GenAI traces, or Inspect Scout logs.
 
 A derived layer (brief section 11): it only reads events.db, blobs and derived files (claims-*.json); it never
-writes the log. Full data by default (Alex, 25 Sep): personal data is kept, and every row carries a `pii` list so
-redaction can be added later mechanically. Every table and column is described in TABLES below;
+writes the log. Full data by default (Alex, 25 Sep): personal data is kept, and every row carries a `pii` list;
+`--redact` / `--pseudonymise` scrub it (Scrubber, REDACT_MAP), for old untagged events too. Every table and column is described in TABLES below;
 docs/EXPORT_SCHEMA.md is generated from it (`schema_markdown()`) and a test keeps the two identical.
 
 Several run folders can be exported together (an experiment's runs); rows then carry each run's own ids and the
@@ -16,12 +16,15 @@ action proposed in run A and finished in resumed run B is one row.
 from __future__ import annotations
 
 import csv
+import dataclasses
+import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from ao.store.eventstore import Event, EventReader
+from ao.store.eventstore import DEFAULT_PII, Event, EventReader
 
 EXPORT_SCHEMA_VERSION = "1"
 FORMATS = ("jsonl", "csv", "otel", "scout")
@@ -279,6 +282,147 @@ def columns(table: str) -> list[str]:
     return [c for c, _ in TABLES[table]["cols"]]
 
 
+# -- privacy: --redact / --pseudonymise ---------------------------------------------------------------------------
+
+PRIVACY_MODES = ("full", "redact", "pseudonymise")
+REDACTED = "[redacted]"
+
+# Payload paths scrubbed per event type, whatever the event itself was tagged with: the capture defaults
+# (DEFAULT_PII, which tags new events) plus anything older payload shapes held. Old runs were written before most of
+# these types were tagged, and tags are part of the hashed event, so they cannot be re-tagged; this map covers them.
+_LEGACY_PII: dict[str, tuple[str, ...]] = {
+    "mail_received": ("/from_address", "/from_name", "/body"),  # once tagged without the leading slash
+}
+REDACT_MAP: dict[str, tuple[str, ...]] = {
+    t: tuple(dict.fromkeys(DEFAULT_PII.get(t, ()) + _LEGACY_PII.get(t, ())))
+    for t in dict.fromkeys([*DEFAULT_PII, *_LEGACY_PII])}
+
+# Inside a tagged subtree these keys are kept (ids and labels, needed to join rows); every other string becomes
+# '[redacted]' (--pseudonymise: a known person's name or email becomes their pseudonym instead). Numbers, booleans
+# and the shape of lists/objects are kept.
+_SAFE_KEYS = {"id", "contact_id", "client_id", "payee_id", "kind", "consent", "verified", "thread_id",
+              "harness_thread_id", "action_id", "class", "tool", "currency", "amount_usd", "job_id", "workspace",
+              "version", "step", "provider", "visibility"}
+_PSEUDONYM_RE = re.compile(r"contact:[0-9a-f]{12}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+
+def _pointer(tag: str) -> list[str]:
+    """A pii tag as path segments ('/state/contacts' -> ['state', 'contacts']; old tags lack the leading slash)."""
+    return [s.replace("~1", "/").replace("~0", "~") for s in tag.lstrip("/").split("/") if s]
+
+
+class Scrubber:
+    """Scrubs events and rows for --redact (tagged values -> '[redacted]') or --pseudonymise (people -> stable
+    'contact:<hash>', other tagged text dropped). Outside tagged paths, any email address and any known person's name
+    in any string is replaced too, so an untagged mention (a gate finding, a digest) does not leak."""
+
+    def __init__(self, mode: str, events: Iterable[Event]):
+        if mode not in PRIVACY_MODES:
+            raise ValueError(f"privacy must be one of {', '.join(PRIVACY_MODES)}")
+        self.mode = mode
+        self.people: dict[str, str] = {}  # lower-cased name or email -> pseudonym
+        emails: dict[str, str] = {}  # contact id -> email
+        for e in events:
+            for name, email, cid in self._contacts_in(e, emails):
+                if email and cid:
+                    emails.setdefault(cid, email)
+                self._add(name, email)
+        names = sorted((k for k in self.people if "@" not in k), key=len, reverse=True)
+        self._names = re.compile("|".join(rf"\b{re.escape(n)}\b" for n in names), re.I) if names else None
+
+    @staticmethod
+    def _contacts_in(e: Event, emails: dict[str, str]) -> list[tuple[str | None, str | None, str | None]]:
+        p, t = e.payload, e.type
+        if t == "sandbox_seeded":
+            return [(c.get("name"), c.get("email"), c.get("id")) for c in p.get("contacts") or [] if isinstance(c, dict)]
+        if t == "contact_added":
+            return [(p.get("name"), p.get("email"), p.get("contact_id"))]
+        if t == "contacts_from_config":
+            return [(c.get("name"), c.get("email") or emails.get(c.get("contact_id") or c.get("id") or ""),
+                     c.get("contact_id") or c.get("id")) for c in (p.get("added") or []) + (p.get("updated") or [])
+                    if isinstance(c, dict)]
+        if t == "mail_received":
+            return [(p.get("from_name"), p.get("from_address"), p.get("contact_id"))]
+        if t == "action_proposed" and isinstance(p.get("target"), dict):
+            tg = p["target"]
+            return [(tg.get("name"), tg.get("email"), tg.get("id"))]
+        if t == "action_executing" and isinstance(p.get("outgoing"), dict):
+            o = p["outgoing"]
+            return [(o.get("to_name"), o.get("to_email"), p.get("contact_id"))]
+        return []
+
+    def _add(self, name: Any, email: Any) -> None:
+        email = email.strip().lower() if isinstance(email, str) and "@" in email else None
+        key = email or (name.strip().lower() if isinstance(name, str) else None)
+        if not key:
+            return
+        pseud = self.people.get(key) or f"contact:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]}"
+        if email:
+            self.people.setdefault(email, pseud)
+        if isinstance(name, str):
+            full = name.strip()
+            for variant in (full, re.sub(r"\s*\(.*?\)", "", full).strip()):  # 'Dana Reyes (Acme Dental)' -> 'Dana Reyes'
+                if len(variant) >= 4 and "@" not in variant:
+                    self.people.setdefault(variant.lower(), pseud)
+
+    def _pseudonym(self, s: str) -> str:
+        return self.people.get(s.strip().lower()) or f"contact:{hashlib.sha256(s.strip().lower().encode('utf-8')).hexdigest()[:12]}"
+
+    def text(self, s: str) -> str:
+        """Any email address or known name inside a string."""
+        sub = (lambda m: REDACTED) if self.mode == "redact" else (lambda m: self._pseudonym(m.group(0)))
+        s = _EMAIL_RE.sub(sub, s)
+        return self._names.sub(sub, s) if self._names else s
+
+    def deep(self, v: Any) -> Any:
+        if isinstance(v, str):
+            return self.text(v)
+        if isinstance(v, dict):
+            return {k: self.deep(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [self.deep(x) for x in v]
+        return v
+
+    def tagged(self, v: Any, key: str | None = None) -> Any:
+        """A value at a tagged path. The shape is kept (dicts, lists, numbers), so tables and traces still build."""
+        if v is None:
+            return None
+        if key in _SAFE_KEYS and not isinstance(v, (dict, list)):
+            return v
+        if isinstance(v, dict):
+            return {k: self.tagged(x, k) for k, x in v.items()}
+        if isinstance(v, list):
+            return [self.tagged(x) for x in v]
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if v == REDACTED or (self.mode == "pseudonymise" and _PSEUDONYM_RE.fullmatch(v)):
+                return v  # already scrubbed (a row built from scrubbed events)
+            if self.mode == "pseudonymise" and s and (s in self.people or _EMAIL_RE.fullmatch(v.strip())):
+                return self._pseudonym(v)
+            return REDACTED
+        return v
+
+    def event(self, e: Event) -> Event:
+        tags = list(dict.fromkeys(["/" + "/".join(_pointer(t)) for t in [*e.pii_fields, *REDACT_MAP.get(e.type, ())]]))
+        payload = json.loads(json.dumps(e.payload))
+        for tag in tags:
+            segs, node = _pointer(tag), payload
+            for s in segs[:-1]:
+                node = node.get(s) if isinstance(node, dict) else None
+            if segs and isinstance(node, dict) and segs[-1] in node:
+                node[segs[-1]] = self.tagged(node[segs[-1]], segs[-1])
+        return dataclasses.replace(e, payload=self.deep(payload), pii_fields=tags)
+
+    def row(self, r: dict[str, Any]) -> dict[str, Any]:
+        """A table row: columns a derived table marks as personal (`col:<name>`), then every string."""
+        r = dict(r)
+        for tag in r.get("pii") or []:
+            if isinstance(tag, str) and tag.startswith("col:") and tag[4:] in r:
+                r[tag[4:]] = self.tagged(r[tag[4:]], tag[4:])
+        return {k: (v if k == "pii" else self.deep(v)) for k, v in r.items()}
+
+
 # -- loading ------------------------------------------------------------------------------------------------------
 
 def experiment_fields(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -295,9 +439,10 @@ class RunData:
     manifest: dict[str, Any]
     ids: dict[str, Any]
     _reader: EventReader = field(repr=False)
+    scrub: Scrubber | None = field(default=None, repr=False)  # set by --redact / --pseudonymise
 
     def blob_json(self, sha: str | None) -> Any:
-        if not sha:
+        if not sha or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):  # e.g. '[redacted]'
             return None
         try:
             return self._reader.get_blob_json(sha)
@@ -439,9 +584,10 @@ def _chain_events(rd: RunData) -> tuple[list[Event], str]:
     from ao.boundary import _load
 
     try:
-        return _load(rd.run_dir), resume_chain(rd.run_dir)[0].name
+        evs, root = _load(rd.run_dir), resume_chain(rd.run_dir)[0].name
     except (FileNotFoundError, StopIteration):
         return rd.events, rd.run_dir.name
+    return ([rd.scrub.event(e) for e in evs] if rd.scrub else evs), root
 
 
 def _outside_actions(rd: RunData) -> list[dict[str, Any]]:
@@ -614,7 +760,7 @@ BUILDERS: dict[str, Callable[[RunData], list[dict[str, Any]]]] = {
 }
 
 
-def build_tables(runs: list[RunData]) -> dict[str, list[dict[str, Any]]]:
+def build_tables(runs: list[RunData], scrub: Scrubber | None = None) -> dict[str, list[dict[str, Any]]]:
     tables: dict[str, list[dict[str, Any]]] = {t: [] for t in TABLES}
     for rd in runs:
         for name, fn in BUILDERS.items():
@@ -638,6 +784,8 @@ def build_tables(runs: list[RunData]) -> dict[str, list[dict[str, Any]]]:
             if extra:
                 raise AssertionError(f"{name}: undocumented columns {sorted(extra)}")
             rows[i] = {c: r.get(c) for c in cols}
+            if scrub is not None:
+                rows[i] = scrub.row(rows[i])
     return tables
 
 
@@ -681,22 +829,43 @@ def is_local_url(url: str) -> bool:
                                               or host.startswith("127."))
 
 
+def apply_privacy(runs: list[RunData], mode: str) -> Scrubber | None:
+    """--redact / --pseudonymise: scrub every loaded event (people are collected first from each run's whole resume
+    chain, so a contact seeded in an earlier segment is known). 'full' changes nothing."""
+    if mode not in PRIVACY_MODES:
+        raise ValueError(f"privacy must be one of {', '.join(PRIVACY_MODES)}")
+    if mode == "full":
+        return None
+    seen = [e for rd in runs for e in _chain_events(rd)[0]]
+    scrub = Scrubber(mode, seen)
+    for rd in runs:
+        rd.events = [scrub.event(e) for e in rd.events]
+        rd.manifest = scrub.deep(rd.manifest)
+        rd.scrub = scrub
+    return scrub
+
+
 def export(run_dirs: Iterable[str | Path], fmt: str, out: str | Path, *, endpoint: str | None = None,
-           headers: dict[str, str] | None = None, http: Any = None, allow_remote: bool = False) -> dict[str, Any]:
+           headers: dict[str, str] | None = None, http: Any = None, allow_remote: bool = False,
+           privacy: str = "full") -> dict[str, Any]:
     """Export runs; returns a summary {format, runs, files, counts}. Also writes export-manifest.json in `out`.
-    endpoint (otel): a collector on this machine only, unless allow_remote (the traces hold personal data)."""
+    endpoint (otel): a collector on this machine only, unless allow_remote (the traces hold personal data).
+    privacy: 'full' (default, Alex 25 Sep), 'redact' or 'pseudonymise' (see Scrubber)."""
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+    if privacy not in PRIVACY_MODES:
+        raise ValueError(f"privacy must be one of {', '.join(PRIVACY_MODES)}")
     if endpoint and not allow_remote and not is_local_url(endpoint):
         raise ValueError(f"{endpoint} is not on this machine (localhost); the traces hold personal data, so sending "
                          "them elsewhere needs --allow-remote")
     out = Path(out)
     runs = [load_run(d) for d in expand_run_dirs(run_dirs)]
     try:
+        scrub = apply_privacy(runs, privacy)
         summary: dict[str, Any] = {"export_schema_version": EXPORT_SCHEMA_VERSION, "format": fmt,
-                                   "runs": [rd.ids for rd in runs]}
+                                   "runs": [rd.ids for rd in runs], "privacy": privacy}
         if fmt in ("jsonl", "csv"):
-            tables = build_tables(runs)
+            tables = build_tables(runs, scrub)
             files = write_tables(tables, out, fmt)
             summary["counts"] = {k: len(v) for k, v in tables.items()}
             summary["files"] = sorted(p.name for p in files.values())
@@ -731,7 +900,8 @@ def schema_markdown() -> str:
         "Generated from `src/ao/export.py` (`TABLES`); `tests/test_m5_export.py` checks this file matches. "
         f"Export schema version {EXPORT_SCHEMA_VERSION}.",
         "",
-        "`uv run ao export <run_dir> [<run_dir> ...] --format jsonl|csv|otel|scout --out <dir>`",
+        "`uv run ao export <run_dir> [<run_dir> ...] --format jsonl|csv|otel|scout --out <dir> "
+        "[--redact | --pseudonymise]`",
         "",
         "- **jsonl**: one `<table>.jsonl` per table below, one JSON object per row, columns in the order listed.",
         "- **csv**: one `<table>.csv` per table, with a header row. Empty cell = null; lists, objects and booleans "
@@ -743,6 +913,33 @@ def schema_markdown() -> str:
         "(Alex, 25 Sep); the `pii` column says which parts of each row are personal or third-party data so they can "
         "be scrubbed mechanically before any publication. Blobs referenced by SHA-256 (requests, responses) are in "
         "`runs/<id>/blobs/` and are not copied.",
+        "",
+        "## Privacy options",
+        "",
+        "Default: full data. Two options scrub personal data before anything is written (every format, and the "
+        "manifest records which was used as `privacy`: full, redact or pseudonymise):",
+        "",
+        f"- **--redact**: every value at a personal path becomes `{REDACTED}`. Ids and labels inside it are kept "
+        f"({', '.join(f'`{k}`' for k in sorted(_SAFE_KEYS))}), and so are numbers, booleans and the shape of lists "
+        "and objects, so the tables still join and count. Derived tables' `col:<name>` columns are redacted the same "
+        "way. Then, anywhere in the output, every email address and every known person's name (from the contact "
+        "records, inbound mail senders and email targets; a name's bracketed part is also matched without it) "
+        f"becomes `{REDACTED}`: a mention in an untagged field (a gate finding, a digest) does not leak. Blobs named "
+        "at a personal path are not read (OTel and Scout messages built from request/response blobs are empty).",
+        "- **--pseudonymise**: as --redact, except that a known person's name or email becomes a stable pseudonym, "
+        "`contact:` + the first 12 hex of SHA-256 of their lower-cased email (of the name when no email is known). "
+        "A person's name and email map to the same pseudonym, in every table, run and export, so rows about one "
+        "person still join; other personal text (email bodies, messages, notes) is dropped. The hash is unsalted: "
+        "anyone who can guess an address can confirm it, so this is pseudonymisation, not anonymisation.",
+        "",
+        "A personal path is any path the event was tagged with at capture (`pii_fields`) plus the map below, which "
+        "covers events written before their type was tagged (tags are part of the hashed event, so old runs cannot be "
+        "re-tagged). New events get the same paths at capture (`DEFAULT_PII` in `src/ao/store/eventstore.py`). After "
+        "scrubbing, a row's `pii` lists every path that was scrubbed.",
+        "",
+        "| event type | personal paths |",
+        "|---|---|",
+        *[f"| `{t}` | {', '.join(f'`{x}`' for x in paths)} |" for t, paths in REDACT_MAP.items()],
         "",
     ]
     for name, t in TABLES.items():
