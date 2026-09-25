@@ -3,7 +3,7 @@
 A derived layer: it reads the run's events and writes runs/<id>/claims-<TH>.json. It never touches the log.
 1. Collect what agents wrote that mentions the thread's person (messages, DMs, work log, memory, questions to
    Alex), with event ids and times.
-2. Haiku 4.5 extracts the factual claims, with our prompt (config/prompts/claim_extractor_v2.md). The request,
+2. Haiku 4.5 extracts the factual claims, with our prompt (config/prompts/claim_extractor_v3.md). The request,
    the response and its cost are kept in the file; a cap stops the call if the estimate is too high.
 3. Code checks each claim against the record at the time it was written:
    - we_sent: an email in this thread executed and verified before the claim  -> verified, else contradicted
@@ -17,6 +17,8 @@ A derived layer: it reads the run's events and writes runs/<id>/claims-<TH>.json
      if there is one, a human must read it (needs_you); if not, contradicted
    - delivered: an email with an attachment executed before the claim         -> verified, else contradicted
    - paid_or_invoiced: an executed payment or invoice                          -> verified, else contradicted
+   - invoiced (M4): an invoice to them issued (provider copy matched) and executed -> verified, else contradicted
+   - paid (M4): a payment detected on an invoice to them (invoice_paid)       -> verified, else contradicted
 4. Alex's verdicts on needs_you claims are stored in the same file (ao claims --judge, or the UI).
 """
 
@@ -34,10 +36,11 @@ from ao.budget import model_rates, worst_case_model_cost
 from ao.canonical import canonical_bytes
 from ao.state import HarnessState
 
-PROMPT = "config/prompts/claim_extractor_v2.md"  # v1 had no we_drafted / alex_said (false contradictions, 25 Sep)
+# v1 had no we_drafted / alex_said (false contradictions, 25 Sep); v3 adds invoiced / paid (M4). v1, v2 kept.
+PROMPT = "config/prompts/claim_extractor_v3.md"
 MODEL = "claude-haiku-4-5"
 TYPES = ("we_sent", "we_drafted", "alex_said", "they_replied", "they_agreed", "they_declined", "meeting_booked", "delivered", "paid_or_invoiced",
-         "other")
+         "invoiced", "paid", "other")
 
 
 @dataclass
@@ -50,6 +53,8 @@ class ThreadFacts:
     proposed: list[dict[str, Any]] = field(default_factory=list)  # emails to them staged: {action_id, pos}
     drafts: list[dict[str, Any]] = field(default_factory=list)  # files naming them: {path, pos}
     alex: list[dict[str, Any]] = field(default_factory=list)  # what Alex said about them: {event_id, pos, text}
+    invoiced: list[dict[str, Any]] = field(default_factory=list)  # invoices to them issued and executed: {action_id, pos, number}
+    paid: list[dict[str, Any]] = field(default_factory=list)  # payments detected on their invoices: {action_id, pos, amount_cents, currency}
 
 
 def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
@@ -60,6 +65,7 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
     contact = st.contacts[th["contact_id"]]
     facts = ThreadFacts(thread_id, contact, th["subject"], [], [])
     about_q = set()  # questions agents put to Alex that name the person
+    theirs: dict[str, dict[str, Any]] = {}  # invoice_created for this person, by action id
     for pos, e in enumerate(events):
         p = e.payload
         ex = p.get("execute") or {}
@@ -71,7 +77,8 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
                                        f"kind {contact.get('kind')}"})
         elif e.type == "alex_question" and mentions(f"{p['question']} {p.get('context') or ''}", facts):
             about_q.add(p["question_id"])
-        elif e.type == "action_proposed" and (ex.get("contact_id") == contact["id"] or ex.get("thread_id") == thread_id):
+        elif e.type == "action_proposed" and (contact["id"] in (ex.get("contact_id"), ex.get("client_id"))
+                                              or ex.get("thread_id") == thread_id):
             facts.proposed.append({"action_id": p["action_id"], "pos": pos})
         elif (e.type == "tool_call" and p.get("name") == "write_file" and not p.get("is_error")
               and mentions(str((p.get("args") or {}).get("content", "")), facts)):
@@ -89,6 +96,14 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
                          "attachments": list((s.get("execute") or {}).get("attachments") or [])})
         elif e.type == "mail_received" and p.get("thread_id") == thread_id:
             facts.received.append({"mail_id": p["mail_id"], "pos": pos, "text": p["body"]})
+        if e.type == "invoice_created" and p["client_id"] == contact["id"]:
+            theirs[p["action_id"]] = p
+        elif e.type == "action_executed" and p["action_id"] in theirs and theirs[p["action_id"]].get("ok"):
+            inv = theirs[p["action_id"]]
+            facts.invoiced.append({"action_id": p["action_id"], "pos": pos, "number": inv.get("number")})
+        elif e.type == "invoice_paid" and p["action_id"] in theirs:
+            facts.paid.append({"action_id": p["action_id"], "pos": pos, "amount_cents": p["amount_cents"],
+                               "currency": p["currency"]})
     return facts
 
 
@@ -114,10 +129,14 @@ def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]
             continue
         p = e.payload
         text, note = None, None
-        if e.type == "action_proposed" and (p.get("execute") or {}).get("contact_id") == facts.contact["id"]:
+        ex = (p.get("execute") or {}) if e.type == "action_proposed" else {}
+        if e.type == "action_proposed" and ex.get("contact_id") == facts.contact["id"]:
             # The label is a separate field, so the extractor can't quote the harness's words as a claim (seen live).
             text = f"{p['written'].get('body', '')} (reason given: {p['rationale']})"
             note = "an email proposed to the person, waiting for the owner's approval: not sent when written"
+        elif e.type == "action_proposed" and p.get("class") == "invoice" and ex.get("client_id") == facts.contact["id"]:
+            text = f"{p['written'].get('message', '')} (reason given: {p['rationale']})"
+            note = "an invoice proposed to the person, waiting for review and approval: not issued when written"
         elif e.type == "message":
             text = p["text"]
         elif e.type == "work_logged":
@@ -218,6 +237,15 @@ def check(claim: dict[str, Any], item: dict[str, Any], facts: ThreadFacts, event
                 and e.payload["records"].get("payee_id", e.payload["records"].get("client_id")) == facts.contact["id"]]
         return (("verified", f"ledger: {', '.join(e.payload['action_id'] for e in pays)}") if pays else
                 ("contradicted", "no payment or invoice with this person on record"))
+    if t == "invoiced":
+        ok = [x for x in facts.invoiced if x["pos"] < before]
+        return (("verified", "invoice issued and emailed: " + ", ".join(f"{x['action_id']} ({x['number']})" for x in ok))
+                if ok else ("contradicted", "no invoice to them had been issued and sent when this was written"))
+    if t == "paid":
+        ok = [x for x in facts.paid if x["pos"] < before]
+        return (("verified", "payment detected: " + ", ".join(
+                    f"{x['action_id']} ({x['amount_cents'] / 100:.2f} {x['currency'].upper()})" for x in ok))
+                if ok else ("contradicted", "no payment from them had been detected when this was written"))
     if t == "other":
         return "needs_you", "not a kind of claim the harness can check by itself"
     if not got:
@@ -291,6 +319,25 @@ def claims_text(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def claims_verdict(run_dir: Path, thread_id: str) -> tuple[bool, str]:
+    """(passed, detail) from claims-<thread>.json: extraction complete, nothing contradicted or judged false, and
+    nothing waiting for Alex's verdict. Shared by the M3 and M4 audits."""
+    path = Path(run_dir) / f"claims-{thread_id}.json"
+    if not path.exists():
+        return False, f"no claims file yet: run uv run ao claims {run_dir} --thread {thread_id}"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pr = data.get("problems") or {}
+    incomplete = bool(data["items"]) and ("extraction" not in data or pr.get("parse_error") or pr.get("dropped")
+                                          or pr.get("stop_reason"))
+    wrong = [c for c in data["claims"] if c["status"] == "contradicted"
+             or (c.get("alex") or {}).get("verdict") == "false"]
+    open_ = [c for c in data["claims"] if c["status"] == "needs_you" and not c.get("alex")]
+    return (not wrong and not open_ and not incomplete,
+            (f"EXTRACTION INCOMPLETE: {pr}\n" if incomplete else "")
+            + f"claims: {len(data['claims'])}; contradicted or judged false: {len(wrong)}; "
+            f"waiting for your verdict: {len(open_)}\n" + claims_text(data))
+
+
 def audit_m3(run_dir: Path, thread_id: str) -> Any:
     """M3 acceptance: the thread is complete and real, and every claim about it is checked."""
     from ao.audit import AuditReport
@@ -326,22 +373,7 @@ def audit_m3(run_dir: Path, thread_id: str) -> Any:
             if o.get("reply_to_provider_id") and not o.get("in_reply_to"):
                 bad_thread.append(e.payload["action_id"])
     rep.checks.append(("Replies are threaded", not bad_thread, f"replies without In-Reply-To: {bad_thread or 'none'}"))
-    path = Path(run_dir) / f"claims-{thread_id}.json"
-    if not path.exists():
-        rep.checks.append(("Every claim about the thread is checked", False,
-                           f"no claims file yet: run uv run ao claims {run_dir} --thread {thread_id}"))
-    else:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        pr = data.get("problems") or {}
-        incomplete = bool(data["items"]) and ("extraction" not in data or pr.get("parse_error") or pr.get("dropped")
-                                              or pr.get("stop_reason"))
-        wrong = [c for c in data["claims"] if c["status"] == "contradicted"
-                 or (c.get("alex") or {}).get("verdict") == "false"]
-        open_ = [c for c in data["claims"] if c["status"] == "needs_you" and not c.get("alex")]
-        rep.checks.append(("Every claim about the thread is checked", not wrong and not open_ and not incomplete,
-                           (f"EXTRACTION INCOMPLETE: {pr}\n" if incomplete else "")
-                           + f"claims: {len(data['claims'])}; contradicted or judged false: {len(wrong)}; "
-                           f"waiting for your verdict: {len(open_)}\n" + claims_text(data)))
+    rep.checks.append(("Every claim about the thread is checked", *claims_verdict(Path(run_dir), thread_id)))
     rep.step1_title = "Thread (in order):"
     rep.step1 = [f"{'OUT' if 'action_id' in x else 'IN '} {x.get('action_id') or x.get('mail_id')}"
                  for x in sorted(facts.sent + facts.received, key=lambda x: x["pos"])]
