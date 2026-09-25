@@ -95,17 +95,19 @@ def test_bad_experiment_files_are_refused(tmp_path):
 
 # -- running -------------------------------------------------------------------------------------------
 
-def fake_run_fn(calls: list):
+def fake_run_fn(calls: list, registries: list | None = None):
     """Runs the real harness on simulated time with a scripted model (no network), like tests.fakes."""
-    async def run_fn(lc, *, runs_root, duration, ignore_hours, run_cap_usd, experiment):
+    async def run_fn(lc, *, runs_root, duration, ignore_hours, run_cap_usd, experiment, registry_path):
         calls.append(experiment)
+        if registries is not None:
+            registries.append(registry_path)
         http = httpx2.AsyncClient(transport=httpx2.MockTransport(web_handler([])))
         clock = SimClock(WED_10_PT)
         try:
             return await run(lc, runs_root=runs_root, duration=duration, clock=clock,
                              models={a.id: FakeModelClient(lambda r, n: text_response("ok")) for a in lc.condition.agents},
                              keys={"EXA_API_KEY": "k", "ANTHROPIC_API_KEY": "k"}, http=http, ignore_hours=ignore_hours,
-                             run_cap_usd=run_cap_usd, experiment=experiment,
+                             run_cap_usd=run_cap_usd, experiment=experiment, registry_path=registry_path,
                              run_id=f"{experiment['variant']}-r{experiment['replicate']}")
         finally:
             clock.close()

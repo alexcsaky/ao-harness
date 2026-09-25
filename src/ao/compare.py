@@ -58,13 +58,54 @@ def _manifest(run_dir: Path) -> dict[str, Any]:
         r.close()
 
 
+def full_config(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The condition as it ran, with every default filled in: the manifest's config leaves M5 fields out when
+    they are at their default (so old config hashes hold), and a missing field must compare as its default ('off'),
+    not as null."""
+    from pydantic import ValidationError
+
+    from ao.config import Condition
+
+    try:
+        return Condition.model_validate(manifest["config"]).model_dump(mode="json")
+    except ValidationError:  # a manifest from an older harness this code no longer validates: as recorded
+        return manifest["config"]
+
+
+def _run_config(run_dir: Path) -> dict[str, Any]:
+    return full_config(_manifest(run_dir))
+
+
+class CompareError(ValueError):
+    pass
+
+
+def _check_target(p: Path) -> None:
+    if p.is_dir():
+        if (p / "events.db").exists():
+            return
+        runs = [d.name for d in p.iterdir() if (d / "events.db").exists()]
+        if runs:
+            raise CompareError(f"{p} is a folder of {len(runs)} runs, not a run: name the run folders to compare "
+                               "(or an experiment file)")
+        raise CompareError(f"{p} is not a run folder (no events.db)")
+    if not p.is_file():
+        raise CompareError(f"{p} does not exist (give a run folder or an experiment file)")
+
+
 def columns_for(arg: str, runs_dir: Path, root: Path) -> list[Column]:
     p = Path(arg)
+    _check_target(p if p.is_absolute() or p.exists() else root / p)
     if p.is_dir():
-        return [Column(p.name, [run_metrics(p)], [_manifest(p)["config"]])]
+        return [Column(p.name, [run_metrics(p)], [_run_config(p)])]
     from ao.experiments import experiment_runs, load_experiment
 
-    exp = load_experiment(p, root=root)
+    import yaml
+
+    try:
+        exp = load_experiment(p, root=root)
+    except (AttributeError, TypeError, yaml.YAMLError) as e:  # not an experiment file at all
+        raise CompareError(f"{p} is not an experiment file ({e})") from None
     runs = [r for r in experiment_runs(runs_dir, exp.spec.experiment_id) if r["finished"]]
     cols = []
     for name in exp.spec.variants:
@@ -74,7 +115,7 @@ def columns_for(arg: str, runs_dir: Path, root: Path) -> list[Column]:
             continue
         cols.append(Column(f"{exp.spec.experiment_id}/{name} (n={len(mine)})",
                            [run_metrics(r["run_dir"]) for r in mine],
-                           [_manifest(r["run_dir"])["config"] for r in mine]))
+                           [_run_config(r["run_dir"]) for r in mine]))
     return cols
 
 

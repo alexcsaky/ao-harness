@@ -20,7 +20,15 @@ condition (defaults included); anything else is refused, as is a derived conditi
 Each variant's derived condition is written to runs/_experiments/<id>/<variant>.yaml and the run is started
 from that file, so the run's config hash covers exactly what ran; after the run a copy is kept in its folder
 (derived-condition.yaml). Runs go one after another (the agent registry assumes one live run per agent), each
-fresh, and each manifest carries {"experiment": {experiment_id, variant, replicate, overrides, experiment_hash}}.
+fresh, and each manifest carries {"experiment": {experiment_id, variant, replicate, overrides, experiment_hash}}
+(a run resumed with `ao run --resume` keeps its source run's label).
+
+Agent registry: by default an experiment's runs register their agents in the experiment's own registry,
+runs/_experiments/<id>/agents.db, so matched runs never become incarnations of the permanent agents in
+runs/agents.db (whose history is the long-lived org's). `ao experiment run --shared-registry` opts out.
+
+The $5 guard applies to the caps of the runs about to start; the plan and the warning also show what earlier runs of
+the same experiment already spent, and the total.
 """
 
 from __future__ import annotations
@@ -292,7 +300,30 @@ def plan(exp: Experiment, variants: list[Variant], runs_dir: Path) -> list[Plann
     return out
 
 
-def plan_text(exp: Experiment, variants: list[Variant], planned: list[PlannedRun]) -> str:
+def past_spend(runs_dir: Path, experiment_id: str) -> tuple[float, int]:
+    """What every earlier run of this experiment spent (finished or not), and how many runs that is."""
+    runs = experiment_runs(runs_dir, experiment_id)
+    return sum(r["spent_usd"] for r in runs), len(runs)
+
+
+def registry_for(exp: Experiment, runs_dir: Path, *, shared: bool = False, path: Path | None = None) -> Path | None:
+    """The agent registry the experiment's runs use: an explicit path, the real one (None: run()'s default,
+    <runs>/agents.db) when shared, else the experiment's own."""
+    if path is not None:
+        return Path(path)
+    return None if shared else staging_dir(exp, runs_dir) / "agents.db"
+
+
+def registry_label(registry: Path | None, runs_dir: Path) -> str:
+    """How the manifest records the registry, so `ao run --resume` of the run uses the same one: 'own' (the
+    experiment's), 'shared' (runs/agents.db) or the explicit path."""
+    if registry is None:
+        return "shared"
+    return "own" if registry.parent.parent == Path(runs_dir) / STAGING else registry.as_posix()
+
+
+def plan_text(exp: Experiment, variants: list[Variant], planned: list[PlannedRun], spent_usd: float = 0.0,
+              spent_runs: int = 0) -> str:
     s = exp.spec
     lines = [f"experiment:  {s.experiment_id}  (base {s.base.as_posix()}; {len(variants)} variant(s) x "
              f"{s.replicates} replicate(s); duration {s.duration}; ignore working hours: {s.ignore_hours})"]
@@ -305,7 +336,10 @@ def plan_text(exp: Experiment, variants: list[Variant], planned: list[PlannedRun
         state = f"done ({p.done_by}), skipped" if p.done_by else "to run"
         lines.append(f"run:         {p.variant} #{p.replicate}  cap ${p.cap_usd:.2f}  {state}")
     todo = [p for p in planned if not p.done_by]
-    lines.append(f"total cap:   ${sum(p.cap_usd for p in todo):.2f} over {len(todo)} run(s) to start")
+    total = sum(p.cap_usd for p in todo)
+    lines.append(f"total cap:   ${total:.2f} over {len(todo)} run(s) to start")
+    lines.append(f"spent:       ${spent_usd:.4f} already, by {spent_runs} earlier run(s) of this experiment; "
+                 f"up to ${spent_usd + total:.2f} for the whole experiment")
     return "\n".join(lines)
 
 
@@ -362,22 +396,30 @@ def preflight(cond: Condition, keys: dict[str, str]) -> list[str]:
 
 async def run_experiment(exp: Experiment, runs_dir: Path, run_fn: RunFn, *, approved_over_limit: bool = False,
                          limit_usd: float = 5.0, keys: dict[str, str] | None = None,
-                         say: Callable[[str], None] = print) -> list[Any]:
-    """Run every variant x replicate not already finished, one after another. Returns the run results."""
+                         say: Callable[[str], None] = print, shared_registry: bool = False,
+                         registry_path: Path | None = None) -> list[Any]:
+    """Run every variant x replicate not already finished, one after another. Returns the run results.
+    Each run gets registry_path= (see registry_for) besides the labels."""
     variants = derive(exp)
     planned = plan(exp, variants, runs_dir)
-    say(plan_text(exp, variants, planned))
+    spent, n_spent = past_spend(runs_dir, exp.spec.experiment_id)
+    say(plan_text(exp, variants, planned, spent, n_spent))
     todo = [p for p in planned if not p.done_by]
     total = sum(p.cap_usd for p in todo)
-    if total > limit_usd + 1e-9 and not approved_over_limit:
+    if total > limit_usd + 1e-9 and not approved_over_limit:  # the guard is on what is about to start
         raise ExperimentError(f"the runs to start could spend up to ${total:.2f} in total, above the "
-                              f"${limit_usd:.0f} limit that needs Alex's approval")
+                              f"${limit_usd:.0f} limit that needs Alex's approval (earlier runs of this experiment "
+                              f"already spent ${spent:.2f}: up to ${spent + total:.2f} for the whole experiment)")
     if keys is not None:
         problems = sorted({p for v in variants if any(t.variant == v.name for t in todo)
                            for p in preflight(v.lc.condition, keys)})
         if problems:
             raise ExperimentError("; ".join(problems))
     by_name = {v.name: v for v in variants}
+    registry = registry_for(exp, runs_dir, shared=shared_registry, path=registry_path)
+    if todo:
+        where = registry.as_posix() if registry else Path(runs_dir, "agents.db").as_posix() + " (shared)"
+        say(f"registry:    {where}")
     results = []
     for p in todo:
         v = by_name[p.variant]
@@ -385,7 +427,8 @@ async def run_experiment(exp: Experiment, runs_dir: Path, run_fn: RunFn, *, appr
         say(f"starting:    {p.variant} #{p.replicate} from {path.as_posix()}")
         result = await run_fn(lc, runs_root=Path(runs_dir), duration=exp.spec.duration_td(),
                               ignore_hours=exp.spec.ignore_hours,
-                              run_cap_usd=exp.spec.run_cap_usd, experiment=p.labels)
+                              run_cap_usd=exp.spec.run_cap_usd, registry_path=registry,
+                              experiment={**p.labels, "registry": registry_label(registry, runs_dir)})
         shutil.copyfile(path, Path(result.run_dir) / "derived-condition.yaml")
         say(f"finished:    {p.variant} #{p.replicate} -> {result.run_id}  spent ${result.spent_usd:.4f}  "
             f"stopped {result.stop_reasons}")

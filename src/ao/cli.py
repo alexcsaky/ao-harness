@@ -344,7 +344,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
         print(f"Refusing: {e}")
         return 2
     print(run_claims_text(data) if args.all else claims_text(data))
-    return 0
+    return 1 if data.get("status") == "incomplete" else 0
 
 
 def cmd_boundary(args: argparse.Namespace) -> int:
@@ -356,7 +356,7 @@ def cmd_boundary(args: argparse.Namespace) -> int:
 
 def cmd_experiment(args: argparse.Namespace) -> int:
     """M5: run an experiment's variants x replicates as matched fresh runs, one after another; or its status."""
-    from ao.experiments import ExperimentError, derive, load_experiment, plan, plan_text, status_text
+    from ao.experiments import ExperimentError, derive, load_experiment, past_spend, plan, plan_text, status_text
 
     runs_dir = Path(args.runs_dir)
     try:
@@ -366,7 +366,7 @@ def cmd_experiment(args: argparse.Namespace) -> int:
             return 0
         if args.dry_run:
             variants = derive(exp)
-            print(plan_text(exp, variants, plan(exp, variants, runs_dir)))
+            print(plan_text(exp, variants, plan(exp, variants, runs_dir), *past_spend(runs_dir, exp.spec.experiment_id)))
             return 0
     except ExperimentError as e:
         print(f"Refusing: {e}")
@@ -393,7 +393,6 @@ async def _experiment_go(exp, runs_dir: Path, keys: dict[str, str], args: argpar
         clients = {a.id: client_for(a.model.provider) for a in lc.condition.agents}
         try:
             return await run(lc, clock=RealClock(), models=clients, keys=keys,
-                             registry_path=Path(args.registry) if args.registry else None,
                              subagent_models=lambda sub_id, provider: client_for(provider), **kw)
         finally:
             for c in clients.values():
@@ -401,7 +400,8 @@ async def _experiment_go(exp, runs_dir: Path, keys: dict[str, str], args: argpar
 
     try:
         await run_experiment(exp, runs_dir, real_run, approved_over_limit=args.approved_over_5,
-                             limit_usd=APPROVAL_LIMIT_USD, keys=keys,
+                             limit_usd=APPROVAL_LIMIT_USD, keys=keys, shared_registry=args.shared_registry,
+                             registry_path=Path(args.registry) if args.registry else None,
                              say=lambda s: print(s, flush=True))
     except ExperimentError as e:
         print(f"Refusing: {e}. (Re-run with --approved-over-5 once Alex has approved a total above "
@@ -413,7 +413,11 @@ async def _experiment_go(exp, runs_dir: Path, keys: dict[str, str], args: argpar
 def cmd_compare(args: argparse.Namespace) -> int:
     from ao.compare import compare_text
 
-    print(compare_text(args.targets, runs_dir=Path(args.runs_dir), root=Path.cwd()))
+    try:
+        print(compare_text(args.targets, runs_dir=Path(args.runs_dir), root=Path.cwd()))
+    except (ValueError, FileNotFoundError) as e:  # not a run folder or an experiment file
+        print(f"Refusing: {e}")
+        return 2
     return 0
 
 
@@ -439,7 +443,7 @@ def cmd_test_pay(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
-    from ao.export import export
+    from ao.export import export, is_local_url
 
     headers = {}
     for h in args.header or []:
@@ -451,7 +455,19 @@ def cmd_export(args: argparse.Namespace) -> int:
     if args.endpoint and args.format != "otel":
         print("--endpoint only applies to --format otel")
         return 2
-    summary = export(args.run_dirs, args.format, args.out, endpoint=args.endpoint, headers=headers)
+    if args.endpoint:
+        if not args.allow_remote and not is_local_url(args.endpoint):
+            print(f"Refusing: {args.endpoint} is not on this machine (localhost). The traces hold personal data; "
+                  "add --allow-remote to send them there.")
+            return 2
+        where = "this machine" if is_local_url(args.endpoint) else "a REMOTE host (--allow-remote)"
+        print(f"sending the traces to {args.endpoint} ({where})", flush=True)
+    try:
+        summary = export(args.run_dirs, args.format, args.out, endpoint=args.endpoint, headers=headers,
+                         allow_remote=args.allow_remote)
+    except (ValueError, FileNotFoundError, RuntimeError) as e:  # not a run folder; the collector refused
+        print(f"Refusing: {e}")
+        return 2
     counts = ", ".join(f"{k} {v}" for k, v in summary.get("counts", {}).items())
     print(f"exported {len(summary['runs'])} run(s) as {args.format} to {args.out}: {counts}")
     if summary.get("posted"):
@@ -606,7 +622,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Alex approved a total run cap above $5 across the experiment's runs")
     ex.add_argument("--runs-dir", default="runs")
     ex.add_argument("--env-file", default=".env")
-    ex.add_argument("--registry", default=None, help="agent registry path (default: <runs-dir>/agents.db)")
+    ex.add_argument("--registry", default=None,
+                    help="agent registry path (default: the experiment's own, <runs-dir>/_experiments/<id>/agents.db)")
+    ex.add_argument("--shared-registry", action="store_true",
+                    help="record the runs' agents in the real registry (<runs-dir>/agents.db) instead of the "
+                         "experiment's own, so they become incarnations of the permanent agents")
     ex.set_defaults(func=cmd_experiment)
 
     cp = sub.add_parser("compare", help="M5: metrics of runs (or an experiment's variants) side by side, markdown")
@@ -629,6 +649,8 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--out", required=True, help="output folder")
     ex.add_argument("--endpoint", help="otel only: also POST the OTLP/JSON to this collector URL (e.g. local Langfuse)")
     ex.add_argument("--header", action="append", help="otel --endpoint: extra HTTP header NAME=VALUE (repeatable)")
+    ex.add_argument("--allow-remote", action="store_true",
+                    help="otel --endpoint: allow a collector that is not on this machine (the traces hold personal data)")
     ex.set_defaults(func=cmd_export)
 
     for name, hlp in (("freeze", "kill switch: stop every agent in a running run"),

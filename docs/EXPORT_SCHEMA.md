@@ -161,7 +161,7 @@ One row per tool_call event.
 
 ## outside_actions
 
-One row per staged outside action (action_id), joined across its whole lifecycle: action_proposed, monitor_verdict, action_decided, action_agent_review, action_reviewed, action_executing, action_send_failed, action_executed, action_verified, action_deferred, action_recovered, invoice_created, invoice_paid, invoice_voided. An action proposed in an earlier run and finished in this one has a row with empty proposal columns.
+One row per staged outside action (action_id), joined across its whole lifecycle: action_proposed, monitor_verdict, action_decided, action_agent_review, action_reviewed, action_executing, action_send_failed, action_executed, action_verified, action_deferred, action_recovered, invoice_created, invoice_paid, invoice_voided. The join follows the resume chain (the run folders that `ao run --resume` links, read from disk): an action proposed in run A and finished in resumed run B is one row, under the latest exported folder its events reach (B), with every event from both. An action whose proposal is in a run continued with --continue-from (a new logical run) has a row with empty proposal columns.
 
 | column | meaning |
 |---|---|
@@ -176,7 +176,9 @@ One row per staged outside action (action_id), joined across its whole lifecycle
 | `wall_ts` | Wall-clock time of the event (UTC, ISO 8601). |
 | `business_ts` | Business time of the event (the org's timezone, ISO 8601). |
 | `action_id` | Staged action id (A1, A2, ...). |
-| `proposed_here` | True if action_proposed is in this run folder. |
+| `proposed_here` | True if action_proposed is in this row's run folder. |
+| `proposed_run_id` | Run folder the action_proposed event is in (empty if outside the resume chain). |
+| `run_ids` | JSON: the run folders of the resume chain its lifecycle events are in, in order. |
 | `agent_id` | Proposing agent. |
 | `class` | Action class (email_send, email_reply, invoice, payment, ...). |
 | `tool` | Tool that staged it. |
@@ -263,7 +265,7 @@ One row per message event (team channel, DMs, and Alex's messages).
 
 ## claims
 
-One row per checked claim in the run folder's claims-*.json files (a derived layer: extraction by a model, checks by code, verdicts by Alex). Absent files mean no rows.
+One row per checked claim in the run folder's claim files (a derived layer: extraction by a model, checks by code, verdicts by Alex). If the whole-run check's claims-run.json exists, only it is read (it covers every thread, so the per-thread claims-TH*.json files would count claims twice); otherwise every claims-TH*.json. Absent files mean no rows.
 
 | column | meaning |
 |---|---|

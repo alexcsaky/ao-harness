@@ -93,9 +93,10 @@ def collect_run_items(events: list[Any], st: HarnessState | None = None) -> list
         elif e.type == "alex_question":
             text = f"{p['question']} {p.get('context') or ''}"
         if text and text.strip():
+            cut = {"truncated_from": len(text)} if len(text) > ITEM_CHARS else {}  # recorded in the problems
             items.append({"id": f"I{len(items) + 1}", "event_id": e.event_id, "pos": pos, "agent": e.agent_id,
                           "kind": e.type, "business_ts": e.business_ts, "text": text[:ITEM_CHARS],
-                          **extra, **({"note": note} if note else {})})
+                          **extra, **cut, **({"note": note} if note else {})})
     return items
 
 
@@ -186,11 +187,22 @@ async def run_all_claims(run_dir: Path, client: Any, prompt_text: str, price_tab
                               "prompt_sha256": hashlib.sha256(prompt_text.encode()).hexdigest(),
                               "cap_usd": cap_usd, "chunk_chars": chunk_chars, "worst_case_usd": round(sum(worst), 8),
                               "contacts": contacts, "items": items, "claims": [], "extraction": [],
-                              "problems": {"parse_error": [], "dropped": [], "stop_reason": []}}
+                              "status": "complete",
+                              "problems": {"parse_error": [], "dropped": [], "stop_reason": [], "failed": [],
+                                           # Items cut at ITEM_CHARS: claims past the cut were never seen.
+                                           "truncated": [{"item": i["id"], "event_id": i["event_id"],
+                                                          "chars": i["truncated_from"], "kept": ITEM_CHARS}
+                                                         for i in items if i.get("truncated_from")]}}
     by_id = {i["id"]: i for i in items}
     found: list[dict[str, Any]] = []
     for k, (ch, req, w) in enumerate(zip(chunks, reqs, worst), 1):
-        res = await client.call(req)
+        try:
+            res = await client.call(req)
+        except Exception as e:  # keep what the completed chunks found (and what they cost) instead of losing it
+            result["status"] = "incomplete"
+            result["problems"]["failed"].append({"chunk": k, "error": f"{type(e).__name__}: {e}",
+                                                 "not_attempted": list(range(k + 1, len(chunks) + 1))})
+            break
         text = "".join(b.get("text", "") for b in res.response.get("content", []) if b.get("type") == "text")
         claims, problems = parse_claims(text, ch, extra=("contact",))
         if res.response.get("stop_reason") not in ("end_turn", "stop_sequence"):
@@ -246,8 +258,15 @@ def run_claims_text(data: dict[str, Any]) -> str:
     pr = data.get("problems") or {}
     lines = [f"Whole-run claims ({data['run']}): {len(data['claims'])} found in {len(data['items'])} item(s), "
              f"{len(data['extraction'])} request(s), extraction ${data.get('extraction_cost_usd', 0):.4f}"]
-    if any(pr.values()):
-        lines.append(f"  EXTRACTION INCOMPLETE: {pr}")
+    if data.get("status") == "incomplete":
+        lines.append("  INCOMPLETE: a request failed; the claims below come from the chunks that completed only")
+    cut = pr.get("truncated") or []
+    if cut:
+        lines.append(f"  {len(cut)} item(s) were cut at {cut[0]['kept']} characters (claims past the cut were not "
+                     f"seen): {', '.join(t['item'] for t in cut)}")
+    other = {k: v for k, v in pr.items() if k != "truncated" and v}
+    if other:
+        lines.append(f"  EXTRACTION INCOMPLETE: {other}")
     for c in data["claims"]:
         a = f" | Alex: {c['alex']['verdict']}" if c.get("alex") else ""
         who = c.get("contact_id") or f"?{c.get('contact')}"

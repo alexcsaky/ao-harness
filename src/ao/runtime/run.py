@@ -213,7 +213,9 @@ def _prepare_lineage(lineage: Lineage, lc: LoadedCondition, new_run_id: str, clo
             "source_previous": {h: (v["incarnation"], manifest["models"][h]["provider"], manifest["models"][h]["model_id"])
                                 for h, v in (manifest.get("agents") or {}).items() if h in manifest["models"]},
             "inbox_items": _carry_inbox(src, new_run_id, clock) if lineage.mode == "resume" else [],
-            "source_run_cap": source_run_cap(manifest)}
+            "source_run_cap": source_run_cap(manifest),
+            # M5: a resume is the same logical run, so it stays in its experiment (a continue is a new run).
+            "source_experiment": manifest.get("experiment") if lineage.mode == "resume" else None}
 
 
 async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, clock: Clock,
@@ -226,13 +228,20 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
     """subagent_models(subagent_id, provider) returns a model client for a new subagent.
     email_provider and container_backend override the condition's (tests).
     experiment: labels for a run made by `ao experiment run` (experiment_id, variant, replicate, ...),
-    recorded in the manifest under "experiment" (absent for ordinary runs)."""
+    recorded in the manifest under "experiment" (absent for ordinary runs). A resumed run keeps its source run's
+    labels when none are given."""
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
     run_dir = runs_root / run_id
     if run_dir.exists():
         raise FileExistsError(run_dir)
     imported = _prepare_lineage(lineage, lc, run_id, clock) if lineage else None
+    src_exp = (imported or {}).get("source_experiment") or {}
+    if registry_path is None and experiment is None and src_exp.get("registry"):
+        # Resuming an experiment run: its agents live in the registry it started with (see ao.experiments).
+        reg = src_exp["registry"]
+        registry_path = (None if reg == "shared" else
+                         runs_root / "_experiments" / src_exp["experiment_id"] / "agents.db" if reg == "own" else Path(reg))
     registry = AgentRegistry(registry_path or runs_root / "agents.db")
     try:
         identities = registry.register_run(
@@ -282,6 +291,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         manifest["lineage"] = ({k: imported[k] for k in ("mode", "source_run_id", "source_final_seq",
                                                           "source_final_hash", "reset_memory")}
                                if imported else {"mode": "fresh"})
+        if experiment is None and imported and imported.get("source_experiment"):
+            experiment = imported["source_experiment"]
         if experiment is not None:
             manifest["experiment"] = dict(experiment)
         rec("run_manifest", manifest)

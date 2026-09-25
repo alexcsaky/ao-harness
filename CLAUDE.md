@@ -15,6 +15,10 @@ Research harness for autonomous organisations, run in parallel with Andon Labs' 
 - Operator UI: `uv run ao ui` then open http://127.0.0.1:8765 (every write goes through Alex's inbox; the one exception is claim verdicts, which annotate the derived `claims-TH*.json` file, never the log)
 - M3: `uv run ao claims runs/<id> --thread TH1` (Haiku, <$0.20), `uv run ao audit runs/<id> --m3 --thread TH1`, `uv run ao docker-check [--build-codex]`, `uv run ao email-setup agentmail|gmail`
 - M4: `uv run ao ledger runs/<id>` (double-entry ledger from the run's invoice events), `uv run ao stripe-test-pay runs/<id> A<n>` (test mode only: marks that invoice paid, through Alex's inbox), `uv run ao audit runs/<id> --m4 --action A<n>` (the M4 acceptance test); Stripe smoke test: `AO_LIVE_TESTS=1 AO_SMOKE_EMAIL=you@example.com uv run pytest -m live -s -k stripe` (test mode, $0; ask first)
+- M5 experiments: `uv run ao experiment run config/experiments/<id>.yaml [--dry-run] [--approved-over-5] [--shared-registry]` (matched fresh runs, one after another; own agent registry in runs/_experiments/<id>/ unless --shared-registry), `uv run ao experiment status config/experiments/<id>.yaml`
+- M5 compare: `uv run ao compare runs/<a> runs/<b> | config/experiments/<id>.yaml` (markdown metrics table, config/SHA/price differences, confounded runs)
+- M5 export: `uv run ao export runs/<id> [...] --format jsonl|csv|otel|scout --out <dir> [--endpoint http://localhost:... [--allow-remote]]` (schema: docs/EXPORT_SCHEMA.md)
+- M5 whole-run claims: `uv run ao claims runs/<id> --all [--cap-usd 0.25]` (Haiku, capped; writes claims-run.json; verdicts: `--all --judge N true|false`)
 
 ## Layout
 - `src/ao/runtime/providers.py`: provider adapters (Anthropic, OpenAI Responses); `router.py`: who sees what; `inbox.py`: the UI's only write path; `identity.py` / `lineage.py`: persistent agents across runs.

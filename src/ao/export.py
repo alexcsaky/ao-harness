@@ -8,8 +8,9 @@ docs/EXPORT_SCHEMA.md is generated from it (`schema_markdown()`) and a test keep
 Several run folders can be exported together (an experiment's runs); rows then carry each run's own ids and the
 experiment fields from its manifest's `experiment` object (experiment_id / variant / replicate, empty when
 the run was not part of one).
-Each run folder contributes only its own events: a resumed run's earlier segment is its own folder, exported by
-naming it too.
+Each run folder contributes only its own events (a resumed run's earlier segment is its own folder, exported by
+naming it too), with one exception: outside_actions joins each action's lifecycle across the resume chain, so an
+action proposed in run A and finished in resumed run B is one row.
 """
 
 from __future__ import annotations
@@ -138,11 +139,16 @@ TABLES: dict[str, dict[str, Any]] = {
         "doc": "One row per staged outside action (action_id), joined across its whole lifecycle: action_proposed, "
                "monitor_verdict, action_decided, action_agent_review, action_reviewed, action_executing, "
                "action_send_failed, action_executed, action_verified, action_deferred, action_recovered, "
-               "invoice_created, invoice_paid, invoice_voided. An action proposed in an earlier run and finished in "
-               "this one has a row with empty proposal columns.",
+               "invoice_created, invoice_paid, invoice_voided. The join follows the resume chain (the run folders "
+               "that `ao run --resume` links, read from disk): an action proposed in run A and finished in resumed run "
+               "B is one row, under the latest exported folder its events reach (B), with every event from both. An "
+               "action whose proposal is in a run continued with --continue-from (a new logical run) has a row with "
+               "empty proposal columns.",
         "cols": _COMMON + _EVENT + _cols(
             ("action_id", "Staged action id (A1, A2, ...)."),
-            ("proposed_here", "True if action_proposed is in this run folder."),
+            ("proposed_here", "True if action_proposed is in this row's run folder."),
+            ("proposed_run_id", "Run folder the action_proposed event is in (empty if outside the resume chain)."),
+            ("run_ids", "JSON: the run folders of the resume chain its lifecycle events are in, in order."),
             ("agent_id", "Proposing agent."), ("class", "Action class (email_send, email_reply, invoice, payment, ...)."),
             ("tool", "Tool that staged it."), ("target_id", "Contact/record id of the target."),
             ("target_name", "Target's name."), ("target_email", "Target's email."),
@@ -190,8 +196,10 @@ TABLES: dict[str, dict[str, Any]] = {
         ),
     },
     "claims": {
-        "doc": "One row per checked claim in the run folder's claims-*.json files (a derived layer: extraction by a "
-               "model, checks by code, verdicts by Alex). Absent files mean no rows.",
+        "doc": "One row per checked claim in the run folder's claim files (a derived layer: extraction by a "
+               "model, checks by code, verdicts by Alex). If the whole-run check's claims-run.json exists, only it is "
+               "read (it covers every thread, so the per-thread claims-TH*.json files would count claims twice); "
+               "otherwise every claims-TH*.json. Absent files mean no rows.",
         "cols": _COMMON + _cols(
             ("file", "Source file name."), ("thread", "Thread (or scope) the file covers."), ("person", "Subject person."),
             ("n", "Claim number within the file."), ("item", "Item id the claim was extracted from."),
@@ -424,24 +432,42 @@ def _tool_calls(rd: RunData) -> list[dict[str, Any]]:
     return rows
 
 
+def _chain_events(rd: RunData) -> tuple[list[Event], str]:
+    """This folder's resume chain (its events, oldest first) and the chain's first run id; this folder alone if an
+    earlier segment is missing."""
+    from ao.audit import resume_chain
+    from ao.boundary import _load
+
+    try:
+        return _load(rd.run_dir), resume_chain(rd.run_dir)[0].name
+    except (FileNotFoundError, StopIteration):
+        return rd.events, rd.run_dir.name
+
+
 def _outside_actions(rd: RunData) -> list[dict[str, Any]]:
+    """Every action with an event in this folder, joined over the resume chain up to this folder."""
+    chain_events, root = _chain_events(rd)
+    here = {e.event_id for e in rd.events}
+    touched = {e.payload["action_id"] for e in rd.events if e.type in ACTION_EVENTS and "action_id" in e.payload}
     rows: dict[str, dict[str, Any]] = {}
-    for e in rd.events:
-        if e.type not in ACTION_EVENTS or "action_id" not in e.payload:
+    for e in chain_events:
+        if e.type not in ACTION_EVENTS or e.payload.get("action_id") not in touched:
             continue
         p, aid = e.payload, e.payload["action_id"]
         r = rows.get(aid)
         if r is None:
             r = rows[aid] = {**_base(rd, e, pii=[]), "action_id": aid, "proposed_here": False, "executing_steps": [],
                              "executed": False, "send_failed": False, "recovered": False, "voided": False,
-                             "n_events": 0, "event_ids": []}
+                             "n_events": 0, "event_ids": [], "run_ids": [], "_chain": root}
         r["n_events"] += 1
         r["event_ids"].append(e.event_id)
+        if e.run_id not in r["run_ids"]:
+            r["run_ids"].append(e.run_id)
         r["pii"] += [f"{e.type}:{f}" for f in e.pii_fields if f"{e.type}:{f}" not in r["pii"]]
         t = e.type
         if t == "action_proposed":
             tgt = p.get("target") or {}
-            r.update(proposed_here=True, agent_id=e.agent_id, **{"class": p.get("class")}, tool=p.get("tool"),
+            r.update(proposed_here=e.event_id in here, proposed_run_id=e.run_id, agent_id=e.agent_id, **{"class": p.get("class")}, tool=p.get("tool"),
                      target_id=tgt.get("id"), target_name=tgt.get("name"), target_email=tgt.get("email"),
                      level=p.get("level"), level_note=p.get("level_note"), findings=p.get("findings"),
                      amount_usd=p.get("amount_usd"), rationale=p.get("rationale"), args=p.get("args"),
@@ -483,7 +509,7 @@ def _outside_actions(rd: RunData) -> list[dict[str, Any]]:
         elif t == "invoice_voided":
             r["voided"] = True
     for r in rows.values():
-        if r["proposed_here"]:  # personal data in the proposal: who it is to, and what the agent wrote
+        if r.get("proposed_run_id"):  # personal data in the proposal: who it is to, and what the agent wrote
             r["pii"] += [f"col:{c}" for c in ("target_name", "target_email", "args", "written", "rationale")]
     return list(rows.values())
 
@@ -505,7 +531,8 @@ _CLAIM_KEYS = {"n", "item", "event_id", "agent", "quote", "type", "summary", "st
 
 def _claims(rd: RunData) -> list[dict[str, Any]]:
     rows = []
-    for f in sorted(rd.run_dir.glob("claims-*.json")):
+    whole = rd.run_dir / "claims-run.json"  # covers every thread: the per-thread files would double-count
+    for f in [whole] if whole.exists() else sorted(rd.run_dir.glob("claims-TH*.json")):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
         except ValueError:
@@ -595,6 +622,15 @@ def build_tables(runs: list[RunData]) -> dict[str, list[dict[str, Any]]]:
         inv, led = _ledger_rows(rd)
         tables["invoices"] += inv
         tables["ledger"] += led
+    # An action seen from two folders of one resume chain (A, and B resumed from A) is one row: keep the view from the
+    # latest folder, which holds every event the earlier one has.
+    joined: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in tables["outside_actions"]:
+        k = (r.pop("_chain"), r["action_id"])
+        if k not in joined or r["n_events"] >= joined[k]["n_events"]:
+            joined.pop(k, None)
+            joined[k] = r
+    tables["outside_actions"] = list(joined.values())
     for name, rows in tables.items():  # every row has exactly the documented columns, in order
         cols = columns(name)
         for i, r in enumerate(rows):
@@ -635,11 +671,25 @@ def write_tables(tables: dict[str, list[dict[str, Any]]], out: Path, fmt: str) -
     return paths
 
 
+def is_local_url(url: str) -> bool:
+    """True for an http(s) URL on this machine (localhost, 127.x, ::1)."""
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    return u.scheme in ("http", "https") and (host in ("localhost", "::1") or host.endswith(".localhost")
+                                              or host.startswith("127."))
+
+
 def export(run_dirs: Iterable[str | Path], fmt: str, out: str | Path, *, endpoint: str | None = None,
-           headers: dict[str, str] | None = None, http: Any = None) -> dict[str, Any]:
-    """Export runs; returns a summary {format, runs, files, counts}. Also writes export-manifest.json in `out`."""
+           headers: dict[str, str] | None = None, http: Any = None, allow_remote: bool = False) -> dict[str, Any]:
+    """Export runs; returns a summary {format, runs, files, counts}. Also writes export-manifest.json in `out`.
+    endpoint (otel): a collector on this machine only, unless allow_remote (the traces hold personal data)."""
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+    if endpoint and not allow_remote and not is_local_url(endpoint):
+        raise ValueError(f"{endpoint} is not on this machine (localhost); the traces hold personal data, so sending "
+                         "them elsewhere needs --allow-remote")
     out = Path(out)
     runs = [load_run(d) for d in expand_run_dirs(run_dirs)]
     try:
