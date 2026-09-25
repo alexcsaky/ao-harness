@@ -12,3 +12,6 @@ __pycache__/
 *.egg-info/
 dist/
 .playwright-mcp/
+
+# Local variants of conditions (may hold personal data; never committed)
+config/conditions/local/
