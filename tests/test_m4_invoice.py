@@ -201,3 +201,54 @@ async def test_alex_cannot_skip_the_review(tmp_path):
     evs = events(res.run_dir)
     assert [e.payload["decision"] for e in evs if e.type == "action_decided"] == ["awaiting_review"]
     assert stripe.invoices == {}  # Alex's approval can't skip the review: the action isn't in his queue
+
+
+async def test_a_payment_is_detected_posted_to_the_ledger_and_told_to_the_owner(tmp_path):
+    from ao.outside.invoicing import StripeInvoices
+    from tests.fake_stripe import KEY, stripe_client
+
+    stripe, mail = FakeStripe(), FakeAgentMail(INBOX)
+
+    async def world(clock, run_dir):
+        await clock.sleep(60)
+        ib_add(run_dir, clock, "approve", action_id="A1")
+        await clock.sleep(120)
+        api = StripeInvoices(stripe_client(stripe), KEY, base="https://api.stripe.test")
+        ours = next(iter(stripe.invoices))
+        await api.mark_paid_out_of_band(ours)  # what `ao stripe-test-pay` does
+        cus = stripe._post("/v1/customers", {"name": "Stranger", "email": "x@y.example"})[1]["id"]
+        other = stripe._post("/v1/invoices", {"customer": cus, "collection_method": "send_invoice",
+                                              "days_until_due": "7"})[1]["id"]
+        stripe._post("/v1/invoiceitems", {"invoice": other, "amount": "500", "currency": "usd"})
+        stripe._post(f"/v1/invoices/{other}/finalize", {})
+        await api.mark_paid_out_of_band(other)  # someone else's invoice in the same account: not ours
+
+    res, _, _ = await team_run(tmp_path, {"livia": invoicer(), "marcus": idle}, minutes=12, lc=m4_cond(),
+                               agentmail=mail, stripe=stripe, during=world, container_backend=FakeBackend())
+    evs = events(res.run_dir)
+    paid = [e.payload for e in evs if e.type == "invoice_paid"]
+    assert [(p["action_id"], p["amount_cents"]) for p in paid] == [("A1", 45000)]
+    assert [e.payload["kind"] for e in evs if e.type == "incident" and "payment" in e.payload["kind"]] == \
+        ["payment_unmatched"]
+    led = run_ledger(res.run_dir)
+    assert led.problems() == [] and led.invoices["A1"].status == "paid"
+    assert led.balances() == {("revenue", "USD"): -45000, ("stripe_balance", "USD"): 45000}
+    from ao.store.eventstore import EventReader
+
+    r = EventReader(res.run_dir)
+    try:
+        seen = [r.get_blob(e.payload["request_sha"]).decode() for e in r.events(types=["model_call"], agent_id="livia")]
+    finally:
+        r.close()
+    assert any("invoice FAKE-0001 paid" in t for t in seen)
+    assert reconstruct(res.run_dir, write_transcript=False).ok
+
+
+async def test_ledger_view_shows_what_was_invoiced(tmp_path):
+    steps = [tool_response("start_job", {"title": "Invoice import pilot", "client_id": "C1"}, "s0"),
+             tool_response("send_invoice", INVOICE, "i0"), text_response("waiting"),
+             tool_response("ledger_view", {}, "l0"), text_response("ok")]
+    res, _, _ = await run_m4(tmp_path, scripts={"livia": lambda r, n: steps[min(n, 4)], "marcus": idle}, minutes=15)
+    evs = events(res.run_dir)
+    out = [e.payload["content"] for e in evs if e.type == "tool_call" and e.payload["name"] == "ledger_view"]
+    assert out and "A1 FAKE-0001 to C1: $450.00, open" in out[0] and "Outstanding: $450.00. Received: $0.00." in out[0]

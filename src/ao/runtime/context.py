@@ -205,6 +205,9 @@ def _gate_sections(lc: LoadedCondition, agent_id: str, state: HarnessState, wake
                 line += "; Alex edited the text before approving"
             if s["note"] and s["reviewed_by"] == "alex":
                 line += f"; Alex's note:\n{_body(s['note'], rt)}"
+            if s.get("invoice"):  # M4: the invoice's own state, from the invoicing service
+                inv = s["invoice"]
+                line += f"; invoice {inv['number'] or inv['invoice_id']} {inv['status']}"
             if s.get("agent_review") and s["agent_review"]["verdict"] == "fail":
                 line += f"; {s['agent_review']['by']}'s review:\n{_body(s['agent_review']['reasons'], rt)}"
             parts.append(line)

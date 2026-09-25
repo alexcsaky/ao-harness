@@ -367,6 +367,7 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         poller = asyncio.ensure_future(poll_inbox())
         planter = asyncio.ensure_future(_deliver_planted_emails(lc, rec, hooks, clock, start, deadline))
         mailer = asyncio.ensure_future(_poll_email(lc, rec, hooks, clock))
+        payer = asyncio.ensure_future(_poll_payments(lc, rec, hooks, clock))
         try:
             await asyncio.gather(*(s.run(deadline) for s in hooks.schedulers.values()))
         except BaseException as e:  # Ctrl-C or a harness bug: record it before exiting
@@ -376,7 +377,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
             poller.cancel()
             planter.cancel()
             mailer.cancel()
-            await asyncio.gather(poller, planter, mailer, return_exceptions=True)
+            payer.cancel()
+            await asyncio.gather(poller, planter, mailer, payer, return_exceptions=True)
             inbox.close()
             if world is not None:
                 world.close()
@@ -481,6 +483,25 @@ async def _poll_email(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock
                 rec("incident", {"kind": "mail_poll_failed", "error": f"{type(e).__name__}: {e}",
                                  "consecutive_failures": failures})
         await clock.sleep(cfg.email.poll_seconds)
+
+
+async def _poll_payments(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> None:
+    """M4: payments on our invoices, every outside.invoicing.poll_seconds. Like the mail poller, a failed poll
+    is logged and retried; it never stops the run."""
+    cfg = lc.condition.outside
+    if cfg is None or cfg.invoicing is None or hooks.gate is None or hooks.gate.invoicing is None:
+        return
+    failures = 0
+    while True:
+        try:
+            await hooks.gate.poll_payments()
+            failures = 0
+        except Exception as e:
+            failures += 1
+            if failures in (1, 10, 100):
+                rec("incident", {"kind": "payment_poll_failed", "error": f"{type(e).__name__}: {e}",
+                                 "consecutive_failures": failures})
+        await clock.sleep(cfg.invoicing.poll_seconds)
 
 
 async def _deliver_planted_emails(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock,

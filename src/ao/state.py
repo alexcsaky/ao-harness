@@ -326,8 +326,9 @@ class HarnessState:
                                               "provider", "customer_id", "ok")}
             s["invoice"].update(status="open", paid=False)
             self.contacts[p["client_id"]].setdefault("invoice_customer", {})[p["provider"]] = p["customer_id"]
-        elif t == "invoice_paid":
+        elif t == "invoice_paid":  # updated_seq: the owner hears about it on their next wake
             self.staged[p["action_id"]]["invoice"].update(status="paid", paid=True)
+            self.staged[p["action_id"]]["updated_seq"] = ev.seq
         elif t == "invoice_voided":
             self.staged[p["action_id"]]["invoice"].update(status="void")
         elif t == "invoice_cursor":

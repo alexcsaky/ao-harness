@@ -565,6 +565,35 @@ class Gate:
         return self.outgoing(action_id, {}, {"contact_id": client, "thread_id": thread["thread_id"] if thread else None,
                                             "subject": subject, "body": f"{ex['message'].rstrip()}\n\n{facts}"})
 
+    async def poll_payments(self) -> int:
+        """Payments on our invoices, from the invoicing service (polled: no webhook on a laptop). Each becomes an
+        invoice_paid event (the ledger posts it) and wakes the job's owner and the reviewers. A payment the
+        harness can't match to one of its invoices is an incident, never a ledger entry."""
+        if self.invoicing is None:
+            return 0
+        payments, cursor = await self.invoicing.payments_since(self.state.invoice_cursor)
+        n = 0
+        for pay in payments:
+            s = self.state.staged.get(pay.action_id or "")
+            inv = (s or {}).get("invoice")
+            if inv is None or inv["invoice_id"] != pay.invoice_id:
+                self._emit("incident", {"kind": "payment_unmatched", "invoice_id": pay.invoice_id,
+                                        "provider_event_id": pay.provider_event_id, "amount_cents": pay.amount_cents,
+                                        "currency": pay.currency}, None)
+                continue
+            if inv["paid"]:
+                continue
+            self._emit("invoice_paid", {"action_id": s["action_id"], "invoice_id": pay.invoice_id,
+                                        "amount_cents": pay.amount_cents, "currency": pay.currency,
+                                        "provider": self.invoicing.name, "provider_event_id": pay.provider_event_id,
+                                        "paid_at": pay.paid_at}, s["agent"])
+            for a in {s["agent"].split(".")[0], *s.get("reviewers", [])}:
+                self.notify(a)
+            n += 1
+        if cursor is not None and cursor != self.state.invoice_cursor:
+            self._emit("invoice_cursor", {"cursor": cursor}, None)
+        return n
+
     async def _recover_invoice(self, s: dict[str, Any]) -> None:
         """An invoice whose provider step never finished: find it by our action id, else issue it again (the
         same idempotency keys make that safe), then carry on with the email."""
