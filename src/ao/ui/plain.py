@@ -187,6 +187,10 @@ def event_sentence(e: Any, names: dict[str, str]) -> tuple[str, str]:
             "nonstandard_pricing": "A model call used unusual pricing; check its cost.",
             "cache_read_drop": f"{who}'s prompt cache stopped being used ({p.get('scope', '').replace('_', ' ')}), "
                                "so calls cost more. A prompt or tool list may have changed.",
+            "draft_removed": f"The invoicing service refused {p.get('action_id')} partway through; the harness "
+                             "deleted the unfinished draft it left.",
+            "draft_remove_failed": f"The invoicing service refused {p.get('action_id')} partway through, and the "
+                                   "unfinished draft could not be deleted; check it in the service.",
         }.get(k, f"{who}: {k}")
         tone = "quiet" if k in ("wrap_up_end", "wake_stopped") else "bad" if k in ("wake_crashed", "run_aborted") else "warn"
         return text, tone

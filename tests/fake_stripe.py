@@ -5,7 +5,8 @@ Stateful. It enforces what the real API enforces and the harness relies on:
 - Idempotency-Key: the same key replays the first result; the same key with different parameters is an error;
 - integer amounts in cents; invoice items attach only to a draft invoice; finalizing sets number, hosted link and
   PDF link; `pending_invoice_items_behavior=exclude` keeps stray items out;
-- invoice.paid events for /pay (paid_out_of_band).
+- invoice.paid events for /pay (paid_out_of_band);
+- DELETE of an invoice only while it is a draft.
 Tests can make one response "get lost" after the server has done the work (`lose_response_on`), which is what a
 crash or network drop mid-sequence looks like to the client.
 """
@@ -90,7 +91,22 @@ class FakeStripe:
                 self.lose_response_on = None
                 raise httpx2.ReadError("connection dropped after the server did the work")
             return httpx2.Response(status, json=out)
+        if req.method == "DELETE":
+            return self._delete(path)
         return self._get(path, dict(req.url.params))
+
+    def _delete(self, path: str) -> httpx2.Response:
+        """DELETE /v1/invoices/{id}: drafts only (an open invoice must be voided)."""
+        parts = [p for p in path.split("/") if p][1:]
+        if len(parts) == 2 and parts[0] == "invoices" and parts[1] in self.invoices:
+            inv = self.invoices[parts[1]]
+            if inv["status"] != "draft":
+                return httpx2.Response(400, json={"error": {"message": "only draft invoices can be deleted"}})
+            for it in inv["_items"]:
+                self.items.pop(it, None)
+            del self.invoices[parts[1]]
+            return httpx2.Response(200, json={"id": parts[1], "object": "invoice", "deleted": True})
+        return httpx2.Response(404, json={"error": {"message": f"unknown DELETE {path}"}})
 
     def _post(self, path: str, d: dict) -> tuple[int, dict]:
         parts = [p for p in path.split("/") if p][1:]  # drop 'v1'

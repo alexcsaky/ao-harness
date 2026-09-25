@@ -325,3 +325,55 @@ async def test_an_invoice_voided_before_its_email_went_is_never_emailed(tmp_path
     assert mail.sent() == []
     v = next(e.payload for e in evs if e.type == "action_verified" and e.payload["action_id"] == "A1")
     assert not v["ok"] and v["check"]["email"].startswith("not sent")
+
+
+def blob(run_dir, sha):
+    return (run_dir / "blobs" / sha).read_bytes()
+
+
+async def test_the_bytes_sent_to_and_received_from_stripe_are_logged_and_the_key_never_is(tmp_path):
+    res, stripe, mail = await run_m4(tmp_path)
+    evs = events(res.run_dir)
+    wire = next(e.payload for e in evs if e.type == "invoice_created")["wire"]
+    assert [(w["method"], w["path"].split("?")[0]) for w in wire] == [
+        ("POST", "/v1/customers"), ("POST", "/v1/invoices"), ("POST", "/v1/invoiceitems"),
+        ("POST", "/v1/invoiceitems"), ("POST", "/v1/invoices/in_0002/finalize"), ("GET", "/v1/invoices/in_0002"),
+        ("GET", "/v1/invoices/in_0002/lines")]
+    assert all(w["status"] == 200 and w["response_sha"] for w in wire)
+    sent = [body for method, _, _, body in stripe.requests if method == "POST"][:5]
+    assert [blob(res.run_dir, w["request_sha"]) for w in wire[:5]] == sent  # the exact bytes that went out
+    assert json.loads(blob(res.run_dir, wire[1]["response_sha"]))["id"] == "in_0002"
+    assert wire[5]["request_sha"] is None  # a GET has no body
+    # no key and no Authorization header anywhere in the run: events, blobs, the database, the transcript
+    files = [p for p in res.run_dir.rglob("*") if p.is_file()]
+    assert files and any(p.parent.name == "blobs" for p in files)
+    for p in files:
+        data = p.read_bytes()
+        assert b"rk_test_fake" not in data and b"Bearer" not in data, p
+
+
+async def test_a_refusal_partway_through_issuing_deletes_the_draft_it_left(tmp_path):
+    stripe = FakeStripe()
+    stripe.fail_next = ("/finalize", 400)  # the invoice and its lines exist as a draft; finalizing is refused
+    res, stripe, mail = await run_m4(tmp_path, stripe=stripe)
+    evs = events(res.run_dir)
+    assert stripe.invoices == {} and stripe.items == {} and mail.sent() == []
+    failed = next(e.payload for e in evs if e.type == "action_send_failed" and e.payload["action_id"] == "A1")
+    assert failed["status"] == 400 and failed["request_sha"] and failed["response_sha"]
+    assert blob(res.run_dir, failed["request_sha"]) == b"auto_advance=false"
+    assert failed["wire"][-1]["path"].endswith("/finalize") and failed["wire"][-1]["status"] == 400
+    removed = [e.payload for e in evs if e.type == "incident" and e.payload["kind"] == "draft_removed"]
+    assert len(removed) == 1 and removed[0]["invoice_id"] == "in_0002"
+    assert [(w["method"], w["status"]) for w in removed[0]["wire"]] == [("DELETE", 200)]
+    assert not any(e.type == "invoice_created" for e in evs)
+    assert reconstruct(res.run_dir, write_transcript=False).ok
+
+
+async def test_a_refusal_before_any_invoice_exists_removes_nothing(tmp_path):
+    stripe = FakeStripe()
+    stripe.fail_next = ("/v1/invoices", 400)
+    res, stripe, mail = await run_m4(tmp_path, stripe=stripe)
+    evs = events(res.run_dir)
+    assert stripe.invoices == {} and mail.sent() == []
+    assert any(e.type == "action_send_failed" for e in evs)
+    assert not any(e.type == "incident" and e.payload["kind"].startswith("draft_") for e in evs)

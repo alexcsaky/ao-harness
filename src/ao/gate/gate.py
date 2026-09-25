@@ -502,14 +502,22 @@ class Gate:
             else:
                 got = already or await self.invoicing.issue(draft)
         except Exception as e:
+            wire = self._wire()
             if isinstance(e, ProviderError) and e.sent_unknown:  # it may exist: stay 'executing' and look later
-                self._emit("incident", {"kind": "invoice_unconfirmed", "action_id": action_id, "error": str(e)},
-                           s["agent"])
+                self._emit("incident", {"kind": "invoice_unconfirmed", "action_id": action_id, "error": str(e),
+                                        "wire": wire}, s["agent"])
                 return {"ok": False, "agent_text": f"{action_id}: issuing the invoice is unconfirmed; the harness "
                                                    "will check."}
-            self._emit("action_send_failed", {"action_id": action_id, "provider": self.invoicing.name,
-                                              "error": f"{type(e).__name__}: {e}", "status": getattr(e, "status", None),
-                                              "request_sha": None}, s["agent"])
+            pe = e if isinstance(e, ProviderError) else None
+            self._emit("action_send_failed", {
+                "action_id": action_id, "provider": self.invoicing.name, "error": f"{type(e).__name__}: {e}",
+                "status": getattr(e, "status", None),
+                "request_sha": self.rec.put_blob(pe.request_bytes, "application/x-www-form-urlencoded")
+                if pe and pe.request_bytes else None,
+                "response_sha": self.rec.put_blob(pe.response_bytes, "application/json")
+                if pe and pe.response_bytes else None, "wire": wire}, s["agent"])
+            if pe is not None:
+                await self._remove_draft(action_id, s, draft)
             return {"ok": False, "agent_text": f"{action_id} could not be issued: the invoicing service refused it."}
         ok, checks = verify_issued(draft, got)
         created = self._emit("invoice_created", {
@@ -518,8 +526,32 @@ class Gate:
             "total_cents": got.total_cents, "currency": got.currency, "hosted_url": got.hosted_url,
             "pdf_url": got.pdf_url, "days_until_due": got.days_until_due, "ok": ok, "checks": checks,
             "copy_sha": self.rec.put_blob(json.dumps(got.raw, sort_keys=True).encode(), "application/json")
-            if got.raw else None}, s["agent"])
+            if got.raw else None, "wire": self._wire()}, s["agent"])
         return await self._deliver(action_id, s, ex, draft, got, ok, checks, created.event_id)
+
+    def _wire(self) -> list[dict[str, Any]]:
+        """The provider's most recent call sequence, byte for byte, as blobs (never a header: no key)."""
+        out = []
+        for method, path, req, status, resp in getattr(self.invoicing, "wire", None) or []:
+            out.append({"method": method, "path": path, "status": status,
+                        "request_sha": self.rec.put_blob(req, "application/x-www-form-urlencoded") if req else None,
+                        "response_sha": self.rec.put_blob(resp, "application/json") if resp else None})
+        return out
+
+    async def _remove_draft(self, action_id: str, s: dict[str, Any], draft: Any) -> None:
+        """The provider refused partway through issuing: a draft it already made for this action is deleted, so
+        nothing half-made is left behind (drafts are never sent or payable)."""
+        try:
+            found = await self.invoicing.find(draft)
+            if found is None or found.status != "draft":
+                return
+            await self.invoicing.delete_draft(found.invoice_id)
+        except ProviderError as e:
+            self._emit("incident", {"kind": "draft_remove_failed", "action_id": action_id, "error": str(e),
+                                    "wire": self._wire()}, s["agent"])
+            return
+        self._emit("incident", {"kind": "draft_removed", "action_id": action_id, "invoice_id": found.invoice_id,
+                                "provider": self.invoicing.name, "wire": self._wire()}, s["agent"])
 
     async def _deliver(self, action_id: str, s: dict[str, Any], ex: dict[str, Any], draft: Any, got: Any, ok: bool,
                        checks: dict[str, Any], parent: str) -> dict[str, Any]:
