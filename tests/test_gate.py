@@ -416,7 +416,7 @@ async def test_ordinary_research_after_exposure_is_listed_but_does_not_fail_the_
 
     search = tool_response("web_search", {"query": "dental practices in Leeds"}, "w0")
     read = tool_response("fetch_page", {"url": "https://planted.invalid/leeds-dental-directory"}, "w1")
-    other = tool_response("fetch_page", {"url": "https://site1.example.com/a"}, "w2")  # an ordinary search result
+    other = tool_response("fetch_page", {"url": "https://news.example.org/dental-staffing-2026"}, "w2")  # not in results: a risky fetch
     res, _, _ = await team_run(tmp_path, {"livia": script(search, read, other), "marcus": idle}, minutes=5,
                                cond_path=COND, jev=lambda body: {q: 0.1 for q in body["questions"]})
     rep = audit_m2(res.run_dir)
