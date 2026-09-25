@@ -313,6 +313,14 @@ def cmd_boundary(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ledger(args: argparse.Namespace) -> int:
+    from ao.ledger import ledger_text, run_ledger
+
+    led = run_ledger(Path(args.run_dir))
+    print(ledger_text(led))
+    return 0 if not led.problems() else 1
+
+
 def cmd_control(args: argparse.Namespace) -> int:
     """Kill switch and pause from the command line: writes the same inbox item the UI would."""
     from datetime import datetime, timezone
@@ -435,6 +443,10 @@ def build_parser() -> argparse.ArgumentParser:
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
     bd.add_argument("run_dir")
     bd.set_defaults(func=cmd_boundary)
+
+    lg = sub.add_parser("ledger", help="M4: the double-entry ledger derived from the run's invoice events")
+    lg.add_argument("run_dir")
+    lg.set_defaults(func=cmd_ledger)
 
     for name, hlp in (("freeze", "kill switch: stop every agent in a running run"),
                       ("unfreeze", "lift a freeze"), ("pause", "pause one agent (--agent)"),
