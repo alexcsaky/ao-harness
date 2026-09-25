@@ -50,6 +50,10 @@ async def test_experiment_runs_use_their_own_registry_unless_shared(tmp_path):
     await run_experiment(exp2, runs, fake_run_fn([], regs), say=lambda s: None, shared_registry=True)
     assert regs[-1] is None and (runs / "agents.db").exists()  # run()'s default: the real registry
     assert manifest(runs / "b-r1")["experiment"]["registry"] == "shared"
+    from ao.identity import rebuild_registry
+
+    # ao registry-rebuild must not pull an own-registry experiment run back into the permanent agents' history
+    assert rebuild_registry(runs, tmp_path / "rebuilt.db") == 1  # b-r1 (shared) only; a-r1 kept its own
 
 
 async def test_a_resumed_experiment_run_keeps_its_label_and_registry(tmp_path):

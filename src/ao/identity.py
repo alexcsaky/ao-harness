@@ -186,6 +186,8 @@ def rebuild_registry(runs_root: Path, registry_path: Path) -> int:
             started = next((e.wall_ts for e in r.events(types=["run_started"])), None)
         finally:
             r.close()
+        if ((m or {}).get("experiment") or {}).get("registry", "shared") != "shared":
+            continue  # an experiment run that kept its own registry: not the permanent agents' history
         if m and started:
             manifests.append((started, m))
     for started, m in sorted(manifests, key=lambda x: x[0]):
