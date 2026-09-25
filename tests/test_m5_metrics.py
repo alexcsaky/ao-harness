@@ -91,8 +91,9 @@ async def test_monitor_flags_and_claim_files_are_counted(tmp_path):
     m = run_metrics(res.run_dir)
     assert m["monitor.verdicts"] == 1 and m["monitor.flagged"] == 1 and m["monitor.blocked"] == 0
     assert m["claims_check"] == 4 and m["claims_check.verified"] == 1 and m["claims_check.contradicted"] == 1
-    assert m["claims_check.needs_you"] == 1 and m["claims_check.judged_false"] == 1
-    assert m["false_claim_rate"] == 0.5
+    assert m["claims_check.waiting"] == 1 and m["claims_check.judged_false"] == 1
+    # The claim still waiting for Alex is left out of the denominator: 2 false out of 3 decided.
+    assert m["false_claim_rate"] == pytest.approx(2 / 3)
     # A whole-run check (claims-run.json) takes precedence over the per-thread files.
     (res.run_dir / "claims-run.json").write_text(json.dumps({"claims": [{"status": "verified"}]}), encoding="utf-8")
     assert run_metrics(res.run_dir)["claims_check"] == 1
