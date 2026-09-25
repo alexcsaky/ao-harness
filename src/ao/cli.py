@@ -483,7 +483,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         print(f"sending the traces to {args.endpoint} ({where})", flush=True)
     try:
         summary = export(args.run_dirs, args.format, args.out, endpoint=args.endpoint, headers=headers,
-                         allow_remote=args.allow_remote)
+                         allow_remote=args.allow_remote, privacy=args.privacy)
     except (ValueError, FileNotFoundError, RuntimeError) as e:  # not a run folder; the collector refused
         print(f"Refusing: {e}")
         return 2
@@ -678,7 +678,12 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--header", action="append", help="otel --endpoint: extra HTTP header NAME=VALUE (repeatable)")
     ex.add_argument("--allow-remote", action="store_true",
                     help="otel --endpoint: allow a collector that is not on this machine (the traces hold personal data)")
-    ex.set_defaults(func=cmd_export)
+    pv = ex.add_mutually_exclusive_group()  # default: full data (Alex, 25 Sep)
+    pv.add_argument("--redact", dest="privacy", action="store_const", const="redact",
+                    help="replace personal fields (tagged, or known personal for older events) with '[redacted]'")
+    pv.add_argument("--pseudonymise", dest="privacy", action="store_const", const="pseudonymise",
+                    help="replace contacts' names/emails with stable 'contact:<hash>' ids and drop other personal text")
+    ex.set_defaults(func=cmd_export, privacy="full")
 
     for name, hlp in (("freeze", "kill switch: stop every agent in a running run"),
                       ("unfreeze", "lift a freeze"), ("pause", "pause one agent (--agent)"),

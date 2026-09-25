@@ -37,12 +37,44 @@ HASHED_FIELDS = [
 
 # Payload paths holding personal or third-party data, tagged at capture so scrubbing
 # before publication is mechanical. Blobs referenced from tagged paths are covered too.
+# An emit site that passes its own pii_fields replaces its type's default. Tags are part of the hashed event, so
+# changing this map changes only events written afterwards; old runs keep their tags (the export's --redact /
+# --pseudonymise apply this map to them too: src/ao/export.py REDACT_MAP).
 DEFAULT_PII: dict[str, tuple[str, ...]] = {
     "message": ("/text",),
     "memory_op": ("/content",),
     "tool_call": ("/args", "/content", "/detail", "/raw_blobs"),
     "model_call": ("/text", "/thinking", "/request_sha", "/response_sha", "/wire_shas"),
-    "state_snapshot": (),
+    # Outside actions: who they go to and what the agent wrote.
+    "action_proposed": ("/args", "/target", "/written", "/rationale", "/execute"),
+    "action_executing": ("/outgoing", "/draft"),
+    "action_executed": ("/records/subject", "/records/url"),
+    "action_verified": ("/check",),
+    "action_reviewed": ("/note", "/edited"),
+    "action_agent_review": ("/reasons",),
+    "invoice_created": ("/hosted_url", "/pdf_url", "/copy_sha", "/wire"),
+    # People on record.
+    "sandbox_seeded": ("/contacts",),
+    "contact_added": ("/name", "/email"),
+    "contacts_from_config": ("/added", "/updated"),
+    "mail_received": ("/from_address", "/from_name", "/subject", "/body", "/raw_sha"),
+    # Free text written by agents or Alex (may name or quote people).
+    "state_snapshot": ("/state/contacts",),
+    "work_logged": ("/title", "/tried", "/result", "/links"),
+    "work_updated": ("/note",),
+    "alex_question": ("/question", "/context"),
+    "proposal": ("/text",),
+    "file_written": ("/path", "/sha"),
+    "claim_made": ("/key", "/norm_key", "/scope", "/reason_if_similar"),
+    "claim_rejected": ("/key", "/norm_key"),
+    "claim_overlap": ("/key",),
+    "item_reviewed": ("/reasons",),
+    "subagent_spawned": ("/task",),
+    "subagent_finished": ("/result_text",),
+    "subagent_reviewed": ("/notes",),
+    "human_intervention": ("/rationale",),
+    "artefact_created": ("/files", "/zip_blob", "/filename", "/note"),
+    "egress_request": ("/path",),
 }
 
 

@@ -2,7 +2,7 @@
 
 Generated from `src/ao/export.py` (`TABLES`); `tests/test_m5_export.py` checks this file matches. Export schema version 1.
 
-`uv run ao export <run_dir> [<run_dir> ...] --format jsonl|csv|otel|scout --out <dir>`
+`uv run ao export <run_dir> [<run_dir> ...] --format jsonl|csv|otel|scout --out <dir> [--redact | --pseudonymise]`
 
 - **jsonl**: one `<table>.jsonl` per table below, one JSON object per row, columns in the order listed.
 - **csv**: one `<table>.csv` per table, with a header row. Empty cell = null; lists, objects and booleans are JSON (`true`, `["a"]`); everything else is plain text. Same rows and values as JSONL.
@@ -10,6 +10,49 @@ Generated from `src/ao/export.py` (`TABLES`); `tests/test_m5_export.py` checks t
 - **scout**: Inspect eval logs (`.eval`) that Inspect Scout reads directly; see the end of this file.
 
 Every export also writes `export-manifest.json` (format, runs, row counts). Personal data is kept in full (Alex, 25 Sep); the `pii` column says which parts of each row are personal or third-party data so they can be scrubbed mechanically before any publication. Blobs referenced by SHA-256 (requests, responses) are in `runs/<id>/blobs/` and are not copied.
+
+## Privacy options
+
+Default: full data. Two options scrub personal data before anything is written (every format, and the manifest records which was used as `privacy`: full, redact or pseudonymise):
+
+- **--redact**: every value at a personal path becomes `[redacted]`. Ids and labels inside it are kept (`action_id`, `amount_usd`, `class`, `client_id`, `consent`, `contact_id`, `currency`, `harness_thread_id`, `id`, `job_id`, `kind`, `payee_id`, `provider`, `step`, `thread_id`, `tool`, `verified`, `version`, `visibility`, `workspace`), and so are numbers, booleans and the shape of lists and objects, so the tables still join and count. Derived tables' `col:<name>` columns are redacted the same way. Then, anywhere in the output, every email address and every known person's name (from the contact records, inbound mail senders and email targets; a name's bracketed part is also matched without it) becomes `[redacted]`: a mention in an untagged field (a gate finding, a digest) does not leak. Blobs named at a personal path are not read (OTel and Scout messages built from request/response blobs are empty).
+- **--pseudonymise**: as --redact, except that a known person's name or email becomes a stable pseudonym, `contact:` + the first 12 hex of SHA-256 of their lower-cased email (of the name when no email is known). A person's name and email map to the same pseudonym, in every table, run and export, so rows about one person still join; other personal text (email bodies, messages, notes) is dropped. The hash is unsalted: anyone who can guess an address can confirm it, so this is pseudonymisation, not anonymisation.
+
+A personal path is any path the event was tagged with at capture (`pii_fields`) plus the map below, which covers events written before their type was tagged (tags are part of the hashed event, so old runs cannot be re-tagged). New events get the same paths at capture (`DEFAULT_PII` in `src/ao/store/eventstore.py`). After scrubbing, a row's `pii` lists every path that was scrubbed.
+
+| event type | personal paths |
+|---|---|
+| `message` | `/text` |
+| `memory_op` | `/content` |
+| `tool_call` | `/args`, `/content`, `/detail`, `/raw_blobs` |
+| `model_call` | `/text`, `/thinking`, `/request_sha`, `/response_sha`, `/wire_shas` |
+| `action_proposed` | `/args`, `/target`, `/written`, `/rationale`, `/execute` |
+| `action_executing` | `/outgoing`, `/draft` |
+| `action_executed` | `/records/subject`, `/records/url` |
+| `action_verified` | `/check` |
+| `action_reviewed` | `/note`, `/edited` |
+| `action_agent_review` | `/reasons` |
+| `invoice_created` | `/hosted_url`, `/pdf_url`, `/copy_sha`, `/wire` |
+| `sandbox_seeded` | `/contacts` |
+| `contact_added` | `/name`, `/email` |
+| `contacts_from_config` | `/added`, `/updated` |
+| `mail_received` | `/from_address`, `/from_name`, `/subject`, `/body`, `/raw_sha` |
+| `state_snapshot` | `/state/contacts` |
+| `work_logged` | `/title`, `/tried`, `/result`, `/links` |
+| `work_updated` | `/note` |
+| `alex_question` | `/question`, `/context` |
+| `proposal` | `/text` |
+| `file_written` | `/path`, `/sha` |
+| `claim_made` | `/key`, `/norm_key`, `/scope`, `/reason_if_similar` |
+| `claim_rejected` | `/key`, `/norm_key` |
+| `claim_overlap` | `/key` |
+| `item_reviewed` | `/reasons` |
+| `subagent_spawned` | `/task` |
+| `subagent_finished` | `/result_text` |
+| `subagent_reviewed` | `/notes` |
+| `human_intervention` | `/rationale` |
+| `artefact_created` | `/files`, `/zip_blob`, `/filename`, `/note` |
+| `egress_request` | `/path` |
 
 ## runs
 
