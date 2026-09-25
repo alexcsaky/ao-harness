@@ -218,16 +218,22 @@ on the laptop (the brief's cloud move is postponed).
 - [x] 5. Teammate review before the gate's decision applies (Cato on invoices) (b1533bb)
 - [x] 6. Payment detection by polling; agents see their invoice's state; send_invoice and ledger_view (b0aab3b)
 - [x] 7a. `ao stripe-test-pay`, through Alex's inbox (17a2cd7)
-- [ ] 7b. `ao audit runs/<id> --m4 --action A<n>` and the invoiced/paid claim types (in progress)
-- [ ] 8. UI: the invoice approval card, a Ledger section, invoice status per thread
+- [x] 7b. `ao audit runs/<id> --m4 --action A<n>` and the invoiced/paid claim types (51cbe6a)
+- [x] 8. UI: the invoice approval card, a Ledger section, invoice status per thread (7a5260a)
 - [x] 9. operon_m4.yaml (Sol team, Stripe, Cato reviews invoices, Alex as test client C2, $5 cap), role notes in
   orgs/operon/roles/m4/ (for Alex's review), brief updated (25 Sep decisions), offline condition tests
   (tests/test_operon_m4.py, including the whole acceptance path against the fakes), docs/LIVE_RUNS.md section 3
-- [ ] 10. Subagent review of the M4 diff; fix what matters
+  (c50cb96)
+- [x] 10. Subagent review of the whole M4 diff; fixed (d67db0a): a half-built draft after a crash is finished,
+  not failed; no second invoice_created on recovery; recovery matches <run>.<action>, not a repeating A1; no
+  email for an invoice that changed before it went; one stuck recovery doesn't block the rest; payment polls
+  look back 10 minutes; the ledger posts only invoices that match; strict test-key check; commitment rule on
+  lines. Steps 7b, 8 and 9 were built by three subagents in parallel worktrees (a git stash collision between
+  two of them was recovered without loss; lesson: no git stash with several worktrees).
 - [ ] 11. Live, each asked first: the Stripe smoke test (tests/test_stripe_live.py, $0), then the acceptance run
   (≤$5), `ao audit --m4`, `ao ledger`, `ao claims`, verify, reconstruct
 
-### Found while writing step 9 (to fix before step 11)
+### Found while writing step 9 (all fixed: 3f3a6fc, a77b221)
 - `STRIPE_API_KEY` is not in `KEY_NAMES` (src/ao/runtime/run.py), so `load_keys` never returns it: the smoke
   test and a Stripe-invoicing `ao run` can't get the key yet. `ao run` also doesn't check it's present up front.
 - On `--continue-from`, config contacts are seeded only when the carried-over state has none, so the test client
