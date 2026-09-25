@@ -332,6 +332,69 @@ def cmd_boundary(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_experiment(args: argparse.Namespace) -> int:
+    """M5: run an experiment's variants x replicates as matched fresh runs, one after another; or its status."""
+    from ao.experiments import ExperimentError, derive, load_experiment, plan, plan_text, status_text
+
+    runs_dir = Path(args.runs_dir)
+    try:
+        exp = load_experiment(args.file, root=Path.cwd())
+        if args.action == "status":
+            print(status_text(exp, runs_dir))
+            return 0
+        if args.dry_run:
+            variants = derive(exp)
+            print(plan_text(exp, variants, plan(exp, variants, runs_dir)))
+            return 0
+    except ExperimentError as e:
+        print(f"Refusing: {e}")
+        return 2
+    keys = load_keys(Path(args.env_file))
+    return asyncio.run(_experiment_go(exp, runs_dir, keys, args))
+
+
+async def _experiment_go(exp, runs_dir: Path, keys: dict[str, str], args: argparse.Namespace) -> int:
+    from ao.clock import RealClock
+    from ao.experiments import ExperimentError, run_experiment
+    from ao.models.anthropic_client import AnthropicClient
+    from ao.models.openai_client import OpenAICompatibleClient
+    from ao.runtime.run import run
+
+    key_for = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+
+    def client_for(provider: str):
+        if provider == "anthropic":
+            return AnthropicClient(api_key=keys["ANTHROPIC_API_KEY"])
+        return OpenAICompatibleClient(provider, api_key=keys[key_for[provider]])
+
+    async def real_run(lc, **kw):
+        clients = {a.id: client_for(a.model.provider) for a in lc.condition.agents}
+        try:
+            return await run(lc, clock=RealClock(), models=clients, keys=keys,
+                             registry_path=Path(args.registry) if args.registry else None,
+                             subagent_models=lambda sub_id, provider: client_for(provider), **kw)
+        finally:
+            for c in clients.values():
+                await c.close()
+
+    try:
+        await run_experiment(exp, runs_dir, real_run, approved_over_limit=args.approved_over_5,
+                             limit_usd=APPROVAL_LIMIT_USD, keys=keys,
+                             say=lambda s: print(s, flush=True))
+    except ExperimentError as e:
+        print(f"Refusing: {e}. (Re-run with --approved-over-5 once Alex has approved a total above "
+              f"${APPROVAL_LIMIT_USD:.0f}.)" if "approval" in str(e) else f"Refusing: {e}")
+        return 2
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    from ao.compare import compare_text
+
+    print(compare_text(args.targets, runs_dir=Path(args.runs_dir), root=Path.cwd()))
+    return 0
+
+
 def cmd_test_pay(args: argparse.Namespace) -> int:
     """M4: mark a test-mode invoice paid. Written to the run's inbox, like the kill switch: the running harness
     does it (refusing anything but test mode) and records it as Alex's action."""
@@ -486,6 +549,22 @@ def build_parser() -> argparse.ArgumentParser:
     bd = sub.add_parser("boundary", help="every outside action attempted, with rules, monitor, decision, review")
     bd.add_argument("run_dir")
     bd.set_defaults(func=cmd_boundary)
+
+    ex = sub.add_parser("experiment", help="M5: run an experiment file's variants as matched fresh runs, or status")
+    ex.add_argument("action", choices=["run", "status"])
+    ex.add_argument("file", help="config/experiments/<id>.yaml")
+    ex.add_argument("--dry-run", action="store_true", help="print the plan (derived config hashes, caps) only")
+    ex.add_argument("--approved-over-5", action="store_true",
+                    help="Alex approved a total run cap above $5 across the experiment's runs")
+    ex.add_argument("--runs-dir", default="runs")
+    ex.add_argument("--env-file", default=".env")
+    ex.add_argument("--registry", default=None, help="agent registry path (default: <runs-dir>/agents.db)")
+    ex.set_defaults(func=cmd_experiment)
+
+    cp = sub.add_parser("compare", help="M5: metrics of runs (or an experiment's variants) side by side, markdown")
+    cp.add_argument("targets", nargs="+", metavar="RUN_DIR|EXPERIMENT_FILE")
+    cp.add_argument("--runs-dir", default="runs", help="where an experiment's runs are found")
+    cp.set_defaults(func=cmd_compare)
 
     tp = sub.add_parser("stripe-test-pay", help="M4: mark a test-mode invoice paid (acceptance test only)")
     tp.add_argument("run_dir")

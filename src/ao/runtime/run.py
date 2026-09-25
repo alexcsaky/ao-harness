@@ -222,9 +222,11 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
               lineage: Lineage | None = None, registry_path: Path | None = None,
               subagent_models: Callable[[str, str], ModelClient] | None = None,
               run_cap_usd: float | None = None, email_provider: Any = None,
-              container_backend: Any = None) -> RunResult:
+              container_backend: Any = None, experiment: dict[str, Any] | None = None) -> RunResult:
     """subagent_models(subagent_id, provider) returns a model client for a new subagent.
-    email_provider and container_backend override the condition's (tests)."""
+    email_provider and container_backend override the condition's (tests).
+    experiment: labels for a run made by `ao experiment run` (experiment_id, variant, replicate, ...),
+    recorded in the manifest under "experiment" (absent for ordinary runs)."""
     cond = lc.condition
     run_id = run_id or new_run_id(clock)
     run_dir = runs_root / run_id
@@ -280,6 +282,8 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         manifest["lineage"] = ({k: imported[k] for k in ("mode", "source_run_id", "source_final_seq",
                                                           "source_final_hash", "reset_memory")}
                                if imported else {"mode": "fresh"})
+        if experiment is not None:
+            manifest["experiment"] = dict(experiment)
         rec("run_manifest", manifest)
         import_seq = 0
         if imported:
