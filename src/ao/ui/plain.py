@@ -68,10 +68,10 @@ def action_sentence(s: dict[str, Any], names: dict[str, str]) -> str:
         "email_send": f"email {to}",
         "email_reply": f"reply to {to}",
         "payment": f"pay {amt} to {to}",
-        "invoice": f"invoice {to} for {amt}",
+        "invoice": f"invoice {to} {amt}".rstrip(),
         "risky_fetch": "open a web address that could carry data out",
     }.get(s["class"], f"use {s['tool']}")
-    verb = "wants to" if s["status"] in ("proposed", "queued") else "tried to"
+    verb = "wants to" if s["status"] in ("proposed", "queued", "awaiting_review") else "tried to"
     return f"{who} {verb} {what}"
 
 
@@ -104,11 +104,33 @@ def monitor_summary(m: dict[str, Any] | None) -> str:
     return "Monitor flags: " + ", ".join(f"{MONITOR_QUESTIONS.get(q, q)} {p:.0%}" for q, p in risky.items()) + "."
 
 
-def outcome(s: dict[str, Any]) -> tuple[str, str]:
+def _people(ids: list[str], names: dict[str, str]) -> str:
+    return " and ".join(name_of(names, i) for i in ids) or "a teammate"
+
+
+def review_sentence(s: dict[str, Any], names: dict[str, str]) -> str | None:
+    """A teammate's review of an action (M4), e.g. 'Cato passed it: "Lines match the agreed scope."'"""
+    r = s.get("agent_review")
+    if not r:
+        return None
+    who = name_of(names, r["by"])
+    verdict = "passed it" if r["verdict"] == "pass" else "failed it, so it won't go ahead"
+    return f'{who} {verdict}: "{r["reasons"]}"' if r.get("reasons") else f"{who} {verdict}."
+
+
+def outcome(s: dict[str, Any], names: dict[str, str] | None = None) -> tuple[str, str]:
     """(short outcome, tone) for an action's current status. Tone: ok | warn | bad | quiet."""
+    names = names or {}
     st = s["status"]
+    review = s.get("agent_review")
+    if st == "awaiting_review":
+        return f"Waiting for {_people(s.get('reviewers') or [], names)}'s review", "warn"
+    if st == "denied" and review and review["verdict"] == "fail" and s.get("reviewed_by") == review["by"]:
+        return f"Stopped by {name_of(names, review['by'])}'s review", "bad"
+    if st == "expired" and s.get("reviewers") and not review:
+        return "Lapsed: nobody reviewed it in time", "quiet"
     return {
-        "queued": ("Waiting for you", "warn"),
+        "queued": ("Waiting for you" + (" (review passed)" if review else ""), "warn"),
         "blocked": ("Blocked", "bad"),
         "denied": ("You denied it" if s.get("reviewed_by") == "alex" else "Stopped at execution", "bad"),
         "expired": ("Lapsed: nobody approved it in time", "quiet"),
@@ -169,6 +191,22 @@ def event_sentence(e: Any, names: dict[str, str]) -> tuple[str, str]:
         tone = "quiet" if k in ("wrap_up_end", "wake_stopped") else "bad" if k in ("wake_crashed", "run_aborted") else "warn"
         return text, tone
     return f"{who}: {e.type}", "quiet"
+
+
+PROVIDERS = {"stripe": "Stripe", "sandbox": "the sandbox", "agentmail": "AgentMail", "gmail": "Gmail"}
+
+
+def ledger_account(account: str, clients: dict[str, str]) -> str:
+    """'receivable:C1' -> 'Still owed by Dana Reyes (C1)'. `clients` maps client ids to names."""
+    kind, _, ref = account.partition(":")
+    if kind == "receivable":
+        return f"Still owed by {clients[ref]} ({ref})" if ref in clients else f"Still owed by {ref}"
+    if kind == "revenue":
+        return "Earned (invoiced)"
+    if kind.endswith("_balance"):
+        prov = kind.removesuffix("_balance")
+        return f"Received in {PROVIDERS.get(prov, prov)}"
+    return account
 
 
 def _scope(scope: str) -> str:

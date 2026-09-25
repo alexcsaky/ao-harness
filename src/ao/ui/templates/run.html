@@ -3,7 +3,7 @@
 {% block poll %}{{ '/runs/' ~ run_id ~ '/version' if not ov.stopped and not ov.continued_in }}{% endblock %}
 {% block nav %}<nav aria-label="On this page">
 <a href="#needs">Needs you</a><a href="#agents">Agents</a><a href="#actions">Outside actions</a>
-{% if ov.threads %}<a href="#email">Email</a>{% endif %}{% if claims %}<a href="#claims">Claims</a>{% endif %}{% if ov.jobs %}<a href="#jobs">Jobs</a>{% endif %}
+{% if ov.threads %}<a href="#email">Email</a>{% endif %}{% if ov.ledger %}<a href="#ledger">Ledger</a>{% endif %}{% if claims %}<a href="#claims">Claims</a>{% endif %}{% if ov.jobs %}<a href="#jobs">Jobs</a>{% endif %}
 <a href="#noticed">Noticed</a><a href="#team">Team</a><a href="#work">Work</a><a href="#tech">Technical</a>
 </nav>{% endblock %}
 {% block body %}
@@ -47,8 +47,26 @@
     <p class="meta">{{ a.action_id }}. Lapses {{ a.expires_at|hm }}.
       {% if a.target and a.target.id %}{{ a.target.kind|capitalize }} record {{ a.target.id }}{{ '' if a.target.verified else ', added by an agent (unverified)' }}.{% endif %}</p>
     <ul>{% for w in a.why %}<li>{{ w }}</li>{% endfor %}</ul>
+    {% if a.invoice_card %}{% set ic = a.invoice_card %}
+    <p class="meta">What {{ ic.client }}{% if ic.email %} ({{ ic.email }}){% endif %} will get{% if ic.job_id %}, for job {{ ic.job_id }}{% endif %}:</p>
+    <div class="scroll"><table class="invoice">
+    {% for l in ic.lines %}<tr><td>{{ l.description }}</td><td class="num">{{ l.amount }}</td></tr>{% endfor %}
+    <tr><th>Total</th><th class="num">{{ ic.total }}</th></tr>
+    </table></div>
+    <p class="meta">Due within {{ ic.due_days }} days.</p>
+    <div class="letter">{{ ic.message }}
+
+<span class="muted">Invoice (its number comes from {{ ic.invoicing }}): {{ ic.total }}, due within {{ ic.due_days }} days.
+View and pay it here: (the link {{ ic.invoicing }} gives)</span>{% if ic.footer %}
+
+<span class="muted">--
+{{ ic.footer }}</span>{% endif %}</div>
+    <p class="meta">Issued by {{ ic.invoicing }}, then emailed through {{ ic.email_provider }}{% if ic.footer %} with the footer above added{% endif %}. You can change the message; the lines and total can't be changed here.</p>
+    {% if a.review_text %}<p class="meta">Teammate review: {{ a.review_text }}</p>{% endif %}
+    {% else %}
     <div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{% if a.written.body is defined %}{{ a.written.body }}{% elif a.written.memo is defined %}Memo: {{ a.written.memo }}{% elif a.written.lines is defined %}{% for l in a.written.lines %}{{ l.description }}: ${{ '%.2f'|format(l.amount_usd) }}
 {% endfor %}{% elif a.written.url is defined %}{{ a.written.url }}{% endif %}</div>
+    {% endif %}
     <p class="meta">Agent's reason: {{ a.rationale or 'none given' }}<br>{{ a.monitor_text }}</p>
     {% if a.class in ('email_send', 'email_reply') and ov.email_footer %}
     <p class="meta">Goes out via {{ ov.email_provider }} with this footer added: "{{ ov.email_footer }}"</p>{% endif %}
@@ -63,7 +81,7 @@
     {% if a.editable %}<details><summary>Change the text, then approve</summary>
     <form method="post" action="/runs/{{ run_id }}/review">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
-      {% for k, v in a.editable.items() %}<p><label>{{ k|capitalize }}<br><textarea name="edit_{{ k }}" rows="{{ 8 if k == 'body' else 1 }}">{{ v }}</textarea></label></p>{% endfor %}
+      {% for k, v in a.editable.items() %}<p><label>{{ k|capitalize }}<br><textarea name="edit_{{ k }}" rows="{{ 8 if k in ('body', 'message') else 1 }}">{{ v }}</textarea></label></p>{% endfor %}
       <div class="row"><button type="submit" name="decision" value="edit" class="go">Approve my version</button>
       <input name="note" placeholder="Note to the agent (optional)" aria-label="Note to the agent"></div>
     </form></details>{% endif %}
@@ -150,14 +168,17 @@
 {% for a in ov.staged|reverse %}
 <li><span class="when">{{ a.business_ts|hm }}</span>
 <div><strong>{{ a.sentence }}</strong> <span class="tone {{ a.tone }}">{{ a.outcome }}</span>
-{% if a.status in ('blocked', 'denied', 'expired') or a.note %}<div class="small muted">{% for w in a.why %}{{ w }} {% endfor %}{% if a.note %}Your note: {{ a.note }}{% endif %}</div>{% endif %}
+{% set alex_note = a.note if a.reviewed_by == 'alex' else None %}
+{% if a.status in ('blocked', 'denied', 'expired') or alex_note %}<div class="small muted">{% if not (a.agent_review and a.agent_review.verdict == 'fail') %}{% for w in a.why %}{{ w }} {% endfor %}{% endif %}{% if alex_note %}Your note: {{ alex_note }}{% endif %}</div>{% endif %}
+{% if a.review_text %}<div class="small">Teammate review: {{ a.review_text }}</div>{% endif %}
+{% if a.invoice %}<div class="small muted">Invoice {{ a.invoice.number or a.invoice.invoice_id }}: {{ a.invoice.status }}.</div>{% endif %}
 <div class="small muted">{{ a.action_id }}. {{ a.monitor_text }}</div></div></li>
 {% endfor %}
 </ul>
 {% if ov.review_after %}
 <h3>Done without asking you, for a look afterwards</h3>
 {% for a in ov.review_after %}<div class="msg"><span class="who">{{ a.sentence }}</span> <span class="muted small">{{ a.action_id }}, {{ a.business_ts|hm }}</span>
-<div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{{ a.written.body or a.written.memo or '' }}</div></div>{% endfor %}
+<div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{{ a.written.body or a.written.memo or a.written.message or '' }}</div></div>{% endfor %}
 {% endif %}
 
 {# ------------------------------------------------------------------ M3: email threads #}
@@ -176,10 +197,35 @@ after sending; a tick means its copy says exactly what was approved.</p>
   {% if m.dir == 'out' %}<span class="tone {{ 'ok' if m.ok else 'bad' }}">{{ 'read back, matches' if m.ok else 'copy does not match' }}</span>{% endif %}
   {% if m.raw %}<a class="small" href="/runs/{{ run_id }}/blobs/{{ m.raw }}">raw copy</a>{% endif %}
   <div class="letter">{% if m.subject %}<b>{{ m.subject }}</b>{% endif %}{{ m.text }}</div>
+  {% if m.invoice %}<div class="small">Invoice {{ m.invoice.number }}: {{ m.invoice.total }},
+    <span class="tone {{ {'paid': 'ok', 'open': 'warn'}.get(m.invoice.status, 'quiet') }}">{{ m.invoice.status }}</span>{% if m.invoice.url %}.
+    <a href="{{ m.invoice.url }}" target="_blank" rel="noopener noreferrer">Hosted invoice page</a>{% endif %}</div>{% endif %}
   {% if m.added %}<div class="small muted">The email service added: {{ m.added }}</div>{% endif %}
 </div>
 {% endfor %}
 {% endfor %}
+{% endif %}
+
+{# ------------------------------------------------------------------ M4: ledger #}
+{% if ov.ledger %}
+<h2 id="ledger">Ledger</h2>
+<p class="lede">The harness's own record of invoices and payments, rebuilt from the log. Agents can read it but never write it.</p>
+<div class="scroll"><table>
+<tr><th>Invoice</th><th>Client</th><th class="num">Total</th><th>Status</th></tr>
+{% for i in ov.ledger.invoices %}
+<tr><td>{{ i.number }} <span class="muted small">({{ i.action_id }})</span></td><td>{{ i.client }}</td><td class="num">{{ i.total }}</td>
+<td><span class="tone {{ {'paid': 'ok', 'open': 'warn'}.get(i.status, 'quiet') }}">{{ i.status }}</span>{% if i.paid and i.paid != i.total %} <span class="small">(paid {{ i.paid }})</span>{% endif %}</td></tr>
+{% endfor %}
+</table></div>
+<h3>Balances</h3>
+{% if not ov.ledger.balances %}<p class="muted">All zero.</p>{% else %}
+<div class="scroll"><table>
+{% for b in ov.ledger.balances %}<tr><td>{{ b.account }} <span class="muted small">{{ b.raw }}</span></td><td class="num">{{ b.amount }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if ov.ledger.problems %}
+<p><span class="tone bad">Checks: FAIL</span></p>
+<ul>{% for p in ov.ledger.problems %}<li>{{ p }}</li>{% endfor %}</ul>
+{% else %}<p><span class="tone ok">Checks: PASS</span> Every entry balances and every payment matches its invoice.</p>{% endif %}
 {% endif %}
 
 {# ------------------------------------------------------------------ M3: claims #}

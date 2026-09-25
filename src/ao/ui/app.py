@@ -27,6 +27,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from ao.clock import to_business
 from ao.cost import cost_report
 from ao.inbox import Inbox
+from ao.ledger import ledger_from_events
+from ao.money import Money
 from ao.state import HarnessState
 from ao.trackrecord import track_record
 from ao.ui import plain
@@ -70,9 +72,11 @@ def run_overview(r: EventReader) -> dict[str, Any]:
                            "stop_reason": stopped.payload["stop_reasons"].get(aid) if stopped else None})
     flags = r.events(types=["incident", "error", "budget_block", "budget_warning", "schedule_gap", "breaker_tripped",
                             "control"])
-    state = HarnessState.from_events(r.events())
+    all_events = r.events()
+    state = HarnessState.from_events(all_events)
     # Blocked actions and monitor scores are shown with each outside action, not repeated here.
     flags.sort(key=lambda e: e.seq)
+    outside = (manifest.payload["config"].get("outside") if manifest else None) or {}
     names = ({a["id"]: a["display_name"] for a in manifest.payload["config"]["agents"]} if manifest else {})
     if manifest:
         p = manifest.payload["config"]["principal"]
@@ -82,7 +86,10 @@ def run_overview(r: EventReader) -> dict[str, Any]:
         s["sentence"] = plain.action_sentence(s, names)
         s["why"] = plain.why_here(s)
         s["monitor_text"] = plain.monitor_summary(s.get("monitor"))
-        s["outcome"], s["tone"] = plain.outcome(s)
+        s["outcome"], s["tone"] = plain.outcome(s, names)
+        s["review_text"] = plain.review_sentence(s, names)
+        if s["class"] == "invoice":
+            s["invoice_card"] = _invoice_card(s, outside)
         s["editable"] = {k: v for k, v in s["written"].items() if isinstance(v, str)}
     queue = sorted((s for s in staged if s["status"] == "queued"),
                    key=lambda s: (s["priority"] != "now", int(s["action_id"][1:])))
@@ -111,7 +118,7 @@ def run_overview(r: EventReader) -> dict[str, Any]:
         notices.append({"seq": e.seq, "ts": e.business_ts, "sentence": sentence, "tone": tone, "type": e.type})
     open_q = [q for q in state.questions.values() if q["status"] == "open"]
     extra = _m3_view(r, state, names, manifest.payload if manifest else None)
-    return {**extra, "continued_in": forward.payload["continued_in"] if forward else None, "queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
+    return {**extra, "ledger": _ledger_view(all_events, state), "continued_in": forward.payload["continued_in"] if forward else None, "queue": queue, "review_after": review_after, "frozen": state.frozen, "staged": staged,
             "names": names, "open_questions": open_q, "notices": notices,
             "paused": [a for a in agents if a["paused"] and not a["stop_reason"]],
             "track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
@@ -119,6 +126,45 @@ def run_overview(r: EventReader) -> dict[str, Any]:
             "totals": totals, "agents": agents, "flags": flags,
             "channel": r.events(types=["message"]),
             "caps": manifest.payload["config"]["budget"] if manifest else None}
+
+
+def _invoice_card(s: dict[str, Any], outside: dict[str, Any]) -> dict[str, Any]:
+    """An invoice as the client will see it (M4): what Alex approves on the card."""
+    ex = s.get("execute") or {}
+    inv_cfg, email_cfg = outside.get("invoicing") or {}, outside.get("email") or {}
+    lines = [{"description": ln["description"], "amount": Money.of(ln["amount_usd"])} for ln in ex.get("lines") or []]
+    total = Money(sum(ln["amount"].cents for ln in lines))
+    t = s.get("target") or {}
+    return {"client": t.get("name") or ex.get("client_id") or "an unknown client", "email": t.get("email"),
+            "job_id": ex.get("job_id"), "lines": [{**ln, "amount": str(ln["amount"])} for ln in lines],
+            "total": str(total), "due_days": ex.get("due_days") or inv_cfg.get("days_until_due") or 14,
+            "message": ex.get("message") or "",
+            "invoicing": plain.PROVIDERS.get(inv_cfg.get("provider"), inv_cfg.get("provider") or "the invoicing service"),
+            "email_provider": plain.PROVIDERS.get(email_cfg.get("provider"),
+                                                  email_cfg.get("provider") or "the email service"),
+            "footer": email_cfg.get("footer")}
+
+
+def _ledger_view(events: list[Any], state: HarnessState) -> dict[str, Any] | None:
+    """The harness's own ledger (M4), in plain words. None when the run has no invoices."""
+    led = ledger_from_events(events)
+    if not led.invoices and not led.issues:
+        return None
+    clients = {cid: c["name"] for cid, c in state.contacts.items()}
+    invoices = [{"action_id": inv.action_id, "number": inv.number or inv.invoice_id,
+                 "client": clients.get(inv.client_id, inv.client_id), "client_id": inv.client_id,
+                 "total": str(inv.total), "status": inv.status, "paid": str(inv.paid) if inv.paid else None}
+                for inv in led.invoices.values()]
+    # Debit-positive in the ledger; revenue is a credit, shown here as a positive amount earned.
+    balances = [{"account": plain.ledger_account(acct, clients), "raw": acct,
+                 "amount": str(Money(-v if acct == "revenue" else v, cur))}
+                for (acct, cur), v in led.balances().items()]
+    return {"invoices": invoices, "balances": balances, "problems": led.problems()}
+
+
+def _hosted_link(url: Any) -> str | None:
+    """Only a plain https link from the invoicing service becomes clickable."""
+    return url if isinstance(url, str) and url.startswith("https://") else None
 
 
 def _m3_view(r: EventReader, state: HarnessState, names: dict[str, str], manifest: dict | None) -> dict[str, Any]:
@@ -136,9 +182,16 @@ def _m3_view(r: EventReader, state: HarnessState, names: dict[str, str], manifes
                 s = state.staged.get(m["action_id"], {})
                 v = verified.get(m["action_id"], {})
                 ex = executed.get(m["action_id"])
+                inv = s.get("invoice") if s.get("class") == "invoice" else None
+                x = s.get("execute") or {}
                 items.append({"dir": "out", "id": m["action_id"], "ts": m["business_ts"],
                               "who": names.get(s.get("agent", "").split(".")[0], s.get("agent")),
-                              "subject": (s.get("execute") or {}).get("subject"), "text": (s.get("execute") or {}).get("body"),
+                              "subject": x.get("subject") or (s.get("outgoing") or {}).get("subject"),
+                              "text": x.get("body") if inv is None else x.get("message"),
+                              "invoice": {"number": inv.get("number") or inv.get("invoice_id"),
+                                          "total": str(Money(inv["total_cents"], inv["currency"])),
+                                          "status": inv.get("status"), "url": _hosted_link(inv.get("hosted_url"))}
+                              if inv else None,
                               "ok": v.get("ok"), "raw": (v.get("check") or {}).get("raw_sha"),
                               "provider": ex.payload["executor"] if ex else None,
                               "added": (v.get("check") or {}).get("provider_added_text")})
