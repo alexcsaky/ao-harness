@@ -100,8 +100,8 @@ class InvoiceArgs(BaseModel):
 def emails_sent_on(state: Any, day: str) -> int:
     """Emails that went out (or are going out) on this business day, by the day they were sent."""
     return sum(1 for s in state.staged.values()
-               if s["class"] in ("email_send", "email_reply") and s["status"] in ("executing", "executed")
-               and s.get("sent_day") == day)
+               if (s["class"] in ("email_send", "email_reply") or (s["class"] == "invoice" and s.get("outgoing")))
+               and s["status"] in ("executing", "executed") and s.get("sent_day") == day)  # invoices go by email too
 
 
 def emails_today(state: Any, clock: Any, cfg: Any) -> int:

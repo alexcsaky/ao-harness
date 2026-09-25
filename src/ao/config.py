@@ -64,6 +64,9 @@ KNOWN_TOOLS = {
     "job_exec",
     "job_deliver",
     "job_codex",
+    # M4: invoices through a real invoicing service, delivered by email; the ledger (read-only).
+    "send_invoice",
+    "ledger_view",
 }
 
 # Outside-world action classes (M2). Every gated tool declares one.
@@ -124,7 +127,7 @@ SUBAGENT_FORBIDDEN_TOOLS = {"spawn_subagent", "review_subagent", "post_message",
                             "log_work", "update_work", "add_toolkit_item", "ask_alex", "propose_change",
                             "review_item", "add_contact", "read_inbox", "send_email", "pay", "create_invoice",
                             "start_job", "job_write_file", "job_read_file", "job_list_files", "job_exec", "job_deliver",
-                            "job_codex"}
+                            "job_codex", "send_invoice"}
 
 
 class SubagentPolicy(Strict):
@@ -342,6 +345,7 @@ class GateConfig(Strict):
     payment_max_usd: float = Field(default=100, gt=0)  # per payment
     payment_daily_cap_usd: float = Field(default=200, gt=0)  # the org's money, separate from API spend
     invoice_max_usd: float = Field(default=5000, gt=0)
+    invoice_daily_cap_usd: float = Field(default=10000, gt=0)  # M4: total invoiced per business day
     # Standing pre-approvals: replies in a thread Alex already approved run as auto_review.
     standing_preapprovals: list[Literal["email_reply_in_approved_thread"]] = Field(default_factory=list)
     monitor: MonitorConfig | None = None  # None: no monitor; every non-auto action is queued
@@ -487,7 +491,7 @@ class OutsideConfig(Strict):
         return self
 
 
-GATED_TOOLS = {"send_email", "pay", "create_invoice"}
+GATED_TOOLS = {"send_email", "pay", "create_invoice", "send_invoice"}
 SANDBOX_TOOLS = {"list_contacts", "add_contact", "read_inbox"} | GATED_TOOLS
 
 
@@ -518,6 +522,8 @@ class Condition(Strict):
         uses_sandbox = any(SANDBOX_TOOLS & set(a.tools) for a in self.agents)
         if uses_sandbox and (self.gate is None or self.sandbox is None):
             raise ValueError("sandbox tools need both a gate and a sandbox section")
+        if any("send_invoice" in a.tools for a in self.agents) and (self.outside is None or self.outside.invoicing is None):
+            raise ValueError("send_invoice needs outside.invoicing (M4)")
         if self.gate is not None:
             bad = set(self.gate.agent_overrides) - set(ids)
             if bad:

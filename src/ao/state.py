@@ -25,9 +25,10 @@ _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
                 "breaker_tripped", "control", "planted", "action_executing", "action_send_failed",
                 "action_recovered", "mail_cursor", "contact_opted_out", "job_started", "job_workspace",
-                "artefact_created"}
+                "artefact_created", "invoice_created", "invoice_paid", "invoice_voided", "invoice_cursor"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
-              "frozen", "paused", "planted", "breaker_reset", "mail_cursor", "jobs", "artefacts")
+              "frozen", "paused", "planted", "breaker_reset", "mail_cursor", "jobs", "artefacts", "invoices_day",
+              "invoice_cursor")
 
 
 @dataclass
@@ -93,6 +94,8 @@ class HarnessState:
     mail: dict[str, dict[str, Any]] = field(default_factory=dict)  # M<n> -> inbound email (third-party text)
     payments_day: dict[str, float] = field(default_factory=dict)  # business day -> executed payments (USD)
     invoiced: list[str] = field(default_factory=list)  # clients that have been invoiced
+    invoices_day: dict[str, float] = field(default_factory=dict)  # M4: business day -> invoiced (USD)
+    invoice_cursor: int | None = None  # M4: newest payment event seen (provider time, unix seconds)
     search_domains: list[str] = field(default_factory=list)  # domains seen in web_search results
     approved_urls: list[str] = field(default_factory=list)  # risky fetches Alex approved
     frozen: bool = False  # global freeze (kill switch)
@@ -267,7 +270,13 @@ class HarnessState:
                      note=p.get("note"), edited=p.get("edited"), updated_seq=ev.seq)
         elif t == "action_executing":
             s = self.staged[p["action_id"]]
-            s.update(status="executing", outgoing=p["outgoing"], updated_seq=ev.seq, sent_day=ev.business_ts[:10])
+            s.update(status="executing", updated_seq=ev.seq)
+            if p.get("step") == "invoice":  # M4: first step of an invoice (the provider), before any email
+                s.update(invoice_step="invoice", draft=p["draft"])
+                return
+            if s["class"] == "invoice":
+                s["invoice_step"] = "email"
+            s.update(outgoing=p["outgoing"], sent_day=ev.business_ts[:10])
             th = p["outgoing"]["harness_thread_id"]
             if p.get("new_thread") and th not in self.threads:  # reserve the number: nobody else can take it
                 self.threads[th] = {"thread_id": th, "contact_id": p["contact_id"], "subject": p["outgoing"]["subject"],
@@ -279,7 +288,12 @@ class HarnessState:
             s = self.staged[p["action_id"]]
             s.update(status="executed", records=p["records"], updated_seq=ev.seq)
             r = p["records"]
-            if s["class"] in ("email_send", "email_reply"):
+            if s["class"] == "invoice":
+                if r["client_id"] not in self.invoiced:
+                    self.invoiced.append(r["client_id"])
+                day = ev.business_ts[:10]
+                self.invoices_day[day] = self.invoices_day.get(day, 0.0) + (s["amount_usd"] or 0.0)
+            if s["class"] in ("email_send", "email_reply") or (s["class"] == "invoice" and "thread_id" in r):
                 existing = self.threads.get(r["thread_id"])
                 if existing is not None and existing["contact_id"] != r["contact_id"]:
                     s["thread_conflict"] = True  # never merge two people's conversations (should be impossible now)
@@ -299,10 +313,20 @@ class HarnessState:
             elif s["class"] == "payment":
                 day = ev.business_ts[:10]
                 self.payments_day[day] = self.payments_day.get(day, 0.0) + s["amount_usd"]
-            elif s["class"] == "invoice" and r["client_id"] not in self.invoiced:
-                self.invoiced.append(r["client_id"])
             elif s["class"] == "risky_fetch" and r["url"] not in self.approved_urls:
                 self.approved_urls.append(r["url"])
+        elif t == "invoice_created":  # M4: the provider's invoice, whatever happens next
+            s = self.staged[p["action_id"]]
+            s["invoice"] = {k: p[k] for k in ("invoice_id", "number", "total_cents", "currency", "hosted_url", "pdf_url",
+                                              "provider", "customer_id", "ok")}
+            s["invoice"].update(status="open", paid=False)
+            self.contacts[p["client_id"]].setdefault("invoice_customer", {})[p["provider"]] = p["customer_id"]
+        elif t == "invoice_paid":
+            self.staged[p["action_id"]]["invoice"].update(status="paid", paid=True)
+        elif t == "invoice_voided":
+            self.staged[p["action_id"]]["invoice"].update(status="void")
+        elif t == "invoice_cursor":
+            self.invoice_cursor = p["cursor"]
         elif t == "action_verified":
             self.staged[p["action_id"]]["verified"] = p["ok"]
             if not p["ok"]:

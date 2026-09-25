@@ -431,9 +431,13 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
 
     email_cfg = cond.outside.email if cond.outside else None
     email_provider = email_override or make_provider(email_cfg, world=world, clock=clock, http=http, keys=keys)
+    from ao.outside.invoicing import make_invoicing
+
+    invoicing = make_invoicing(cond.outside.invoicing if cond.outside else None, world=world, clock=clock,
+                               http=http, keys=keys)
     hooks.gate = Gate(lc=lc, rec=rec, clock=clock, budget=budget, monitor=monitor, world=world,
                       breakers=hooks.breakers, notify=hooks.notify_mention, snapshot=hooks.snapshot,
-                      email=email_provider)
+                      email=email_provider, invoicing=invoicing)
     hooks.gate.mark_carried_over()
     if cond.sandbox is not None and not rec.state.contacts:
         rec("sandbox_seeded", {"contacts": [c.model_dump(mode="json") for c in cond.sandbox.contacts]})

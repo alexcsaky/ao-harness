@@ -43,6 +43,7 @@ class FakeStripe:
         self.requests: list[tuple[str, str, dict, bytes]] = []
         self.lose_response_on: str | None = None  # path suffix: do the work, then drop the connection once
         self.fail_next: tuple[str, int] | None = None  # (path suffix, status): refuse once without doing the work
+        self.tamper_total = 0  # cents added to an invoice's total when it is finalized (a provider-side mismatch)
         self._n = 0
         self._t = 1790300000
 
@@ -130,6 +131,7 @@ class FakeStripe:
                 if inv["status"] != "draft":
                     return 400, {"error": {"message": "invoice is not a draft"}}
                 n = sum(1 for i in self.invoices.values() if i["number"]) + 1
+                inv["total"] += self.tamper_total
                 inv.update(status="open", number=f"FAKE-{n:04d}",
                            hosted_invoice_url=f"https://invoice.stripe.test/i/{inv['id']}",
                            invoice_pdf=f"https://{FILES_HOST}/pdf/{inv['id']}")
