@@ -417,6 +417,27 @@ def cmd_test_pay(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    from ao.export import export
+
+    headers = {}
+    for h in args.header or []:
+        k, sep, v = h.partition("=")
+        if not sep:
+            print(f"--header must be NAME=VALUE, got {h!r}")
+            return 2
+        headers[k.strip()] = v
+    if args.endpoint and args.format != "otel":
+        print("--endpoint only applies to --format otel")
+        return 2
+    summary = export(args.run_dirs, args.format, args.out, endpoint=args.endpoint, headers=headers)
+    counts = ", ".join(f"{k} {v}" for k, v in summary.get("counts", {}).items())
+    print(f"exported {len(summary['runs'])} run(s) as {args.format} to {args.out}: {counts}")
+    if summary.get("posted"):
+        print(f"posted to {args.endpoint}: HTTP {', '.join(map(str, summary['posted']))}")
+    return 0
+
+
 def cmd_ledger(args: argparse.Namespace) -> int:
     from ao.ledger import ledger_text, run_ledger
 
@@ -575,6 +596,14 @@ def build_parser() -> argparse.ArgumentParser:
     lg = sub.add_parser("ledger", help="M4: the double-entry ledger derived from the run's invoice events")
     lg.add_argument("run_dir")
     lg.set_defaults(func=cmd_ledger)
+
+    ex = sub.add_parser("export", help="M5: export runs as tables (jsonl/csv), OTel GenAI traces or Inspect Scout logs")
+    ex.add_argument("run_dirs", nargs="+", help="run folders (a folder of runs expands to each run in it)")
+    ex.add_argument("--format", required=True, choices=["jsonl", "csv", "otel", "scout"])
+    ex.add_argument("--out", required=True, help="output folder")
+    ex.add_argument("--endpoint", help="otel only: also POST the OTLP/JSON to this collector URL (e.g. local Langfuse)")
+    ex.add_argument("--header", action="append", help="otel --endpoint: extra HTTP header NAME=VALUE (repeatable)")
+    ex.set_defaults(func=cmd_export)
 
     for name, hlp in (("freeze", "kill switch: stop every agent in a running run"),
                       ("unfreeze", "lift a freeze"), ("pause", "pause one agent (--agent)"),
