@@ -82,7 +82,7 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
 
     res, _, _ = await team_run(tmp_path, {"livia": gate_script(PAY_TONER), "marcus": idle}, minutes=10,
                                cond_path=COND, during=alex)
-    assert "Approval queue (1 waiting)" in seen["page"] and "approve now" in seen["page"]
+    assert "Approval queue (1 waiting)" in seen["page"] and "Approve now" in seen["page"]
     assert "Monitor: nothing risky found (highest score 5%)" in seen["page"]  # Alex sees monitor scores
     assert "FROZEN" in seen["frozen_page"]
     # Alex sees at once that his decision went through; the card goes when the run has picked it up

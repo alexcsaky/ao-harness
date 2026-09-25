@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Compare runs{% endblock %}
+{% block style %}
+.cmp { border-collapse: separate; border-spacing: 0; background: var(--sheet); border: 1px solid var(--rule);
+       border-radius: var(--radius); }
+.cmp th, .cmp td { border-bottom: 1px solid var(--rule); }
+.cmp thead th { vertical-align: bottom; color: var(--ink); font-weight: 700; font-size: 15px; min-width: 9em; }
+.cmp thead th .small { font-weight: 400; }
+.cmp th.metric { min-width: 14em; color: var(--ink); font-size: 15px; }
+.cmp tr.sub th.metric { padding-left: 26px; color: var(--muted); font-size: 14px; }
+.cmp tr.sec th { background: var(--wash); color: var(--ink); font-weight: 700; font-size: 14px; padding: 6px 10px; }
+.cmp tr.differ th.metric { box-shadow: inset 3px 0 0 var(--you); }
+.cmp td { font-variant-numeric: tabular-nums; }
+.cmp td .cbar { height: 5px; background: var(--wash); border-radius: 3px; margin-top: 4px; }
+.cmp td .cbar > span { display: block; height: 100%; background: var(--you); border-radius: 3px; opacity: .8; }
+.cmp .conf { display: inline-block; margin-top: 4px; font-size: 13px; font-weight: 700; padding: 1px 8px;
+             border-radius: 999px; background: var(--stop-wash); color: var(--stop); }
+.pick { columns: 2 22em; margin: 8px 0; padding: 0; list-style: none; }
+.pick li { padding: 3px 0; break-inside: avoid; }
+.pick label { display: flex; gap: 8px; align-items: baseline; }
+.key { font-size: 14px; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; margin: 8px 0; }
+.key i { display: inline-block; width: 3px; height: 1em; background: var(--you); vertical-align: -.15em; margin-right: 6px; }
+{% endblock %}
+{% block body %}
+<h1>Compare runs</h1>
+<p class="lede">Metrics of runs side by side, the same figures as <code>ao compare</code>. Where a column is an
+experiment variant, each figure is the mean across its finished runs with the range in brackets.</p>
+
+{% if view %}
+{% set v = view %}
+{% if v.confounded %}
+<div class="tray hot" style="margin-top: 0"><div class="strip k-paused"><span class="rail"></span><div class="strip-body">
+  <div class="strip-top"><span class="tag">Confounded</span><p class="headline">Not every run started fresh, so these are not fair comparisons.</p></div>
+  <ul>{% for c in v.confounded %}<li><span class="id">{{ c.run }}</span> ({{ c.title }}): {{ c.why }}; it did not start from the same empty state as a fresh run.</li>{% endfor %}</ul>
+</div></div></div>
+{% endif %}
+<p class="key"><span><i></i>A row marked like this differs between the columns; the bars compare each row across the columns.</span></p>
+<div class="scroll"><table class="cmp">
+<thead><tr><th class="metric">Metric</th>
+{% for c in v.columns %}<th>{{ c.title }}
+  {% if c.runs != [c.title] %}<div class="small muted">{% for r in c.runs %}<a href="/runs/{{ r }}">{{ r }}</a>{{ ', ' if not loop.last }}{% endfor %}{{ c.note }}</div>{% else %}<div class="small"><a href="/runs/{{ c.title }}">open the run</a></div>{% endif %}
+  {% if c.confounded %}<span class="conf" title="{{ c.confounded|join('; ') }}">Confounded</span>{% endif %}</th>{% endfor %}
+</tr></thead>
+{% for title, rows in v.sections %}
+<tbody>
+<tr class="sec"><th colspan="{{ v.columns|length + 1 }}">{{ title }}</th></tr>
+{% for row in rows %}
+<tr class="{{ 'sub' if row.sub }} {{ 'differ' if row.differ and v.columns|length > 1 }}"><th class="metric" title="{{ row.key }}">{{ row.label }}</th>
+{% for cell in row.cells %}<td>{{ cell.text }}{% if cell.bar is not none %}<div class="cbar" aria-hidden="true"><span style="width: {{ '%.1f'|format(100 * cell.bar) }}%"></span></div>{% endif %}</td>{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+{% endfor %}
+</table></div>
+
+<h2>Differences</h2>
+{% if diff_parts %}
+<ul>{% for parts in diff_parts %}<li>{% for text, is_code in parts %}{% if is_code %}<code>{{ text }}</code>{% else %}{{ text }}{% endif %}{% endfor %}</li>{% endfor %}</ul>
+{% else %}<p class="muted">No differences in config, git SHA or price table.</p>{% endif %}
+{% if not v.confounded %}<p><span class="tone ok">Every run started fresh.</span></p>{% endif %}
+{% endif %}
+
+<h2>{{ 'Pick other runs' if view else 'Pick runs to compare' }}</h2>
+{% if not choices %}<p class="muted">No runs yet.</p>{% else %}
+<form method="get" action="/compare">
+<ul class="pick">{% for r in choices %}
+<li><label><input type="checkbox" name="run" value="{{ r.id }}" {{ 'checked' if r.id in picked }}>
+<span><strong>{{ r.condition }}</strong> <span class="small muted id">{{ r.id }}</span>{% if r.experiment %} <span class="small muted">({{ r.experiment }})</span>{% endif %}</span></label></li>
+{% endfor %}</ul>
+{% set exps = choices|selectattr('experiment')|map(attribute='experiment')|unique|list %}
+{% if exps %}<p class="row"><label>Or an experiment, one column per variant:
+<select name="experiment"><option value="">none</option>{% for e in exps %}<option value="{{ e }}" {{ 'selected' if e == experiment }}>{{ e }}</option>{% endfor %}</select></label></p>{% endif %}
+<p><button type="submit">Compare</button></p>
+</form>
+{% endif %}
+{% endblock %}

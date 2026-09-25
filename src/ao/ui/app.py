@@ -19,7 +19,7 @@ from urllib.parse import parse_qs
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -40,8 +40,16 @@ TEMPLATES.env.filters["short"] = lambda s, n=12: (s or "")[-n:]
 TEMPLATES.env.filters["hm"] = lambda ts: datetime.fromisoformat(ts).strftime("%a %H:%M") if ts else ""
 
 
+RUN_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _code_parts(line: str) -> list[tuple[str, bool]]:
+    """A markdown bullet from ao.compare ("- config `a.b`: x") as (text, is_code) parts, for escaped rendering."""
+    return [(t, i % 2 == 1) for i, t in enumerate(line.removeprefix("- ").split("`")) if t]
+
+
 def _open(runs_dir: Path, run_id: str) -> EventReader:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):  # also rules out Windows drive paths like "D:x"
+    if not RUN_ID.fullmatch(run_id):  # also rules out Windows drive paths like "D:x"
         raise HTTPException(404)
     d = runs_dir / run_id
     if not (d / "events.db").exists():
@@ -266,19 +274,227 @@ def sent_banner(sent: str | None) -> str | None:
     return SENT_WORDS[kind].format(ref) + "."
 
 
-def needs_summary(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool = True) -> list[str]:
-    """One line per thing waiting for Alex in a run: the home page's feed. A finished run can only still need
-    claim verdicts (ao claims usually runs after the run)."""
-    out = [f"Approve or deny: {a['sentence']} ({a['action_id']})" for a in ov["queue"]] if live else []
-    if not live:
-        ov = {**ov, "open_questions": [], "paused": []}
-    out += [f"{ov['names'].get(q['agent'], q['agent'])} asks: {q['question']}" for q in ov["open_questions"]]
-    out += [f"{a['name']} is paused" for a in ov["paused"]]
+def needs_feed(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool = True) -> list[dict[str, str]]:
+    """What is waiting for Alex in a run, most urgent first, as {kind, tag, text}: the home page's feed.
+    A finished run can only still need claim verdicts (ao claims usually runs after the run)."""
+    out = []
+    if live:
+        out += [{"kind": "now" if a["priority"] == "now" else "approve",
+                 "tag": "Approve now" if a["priority"] == "now" else "Approve",
+                 "text": f"Approve or deny: {a['sentence']} ({a['action_id']})"} for a in ov["queue"]]
+        out += [{"kind": "paused", "tag": "Paused", "text": f"{a['name']} is paused"} for a in ov["paused"]]
+        out += [{"kind": "question", "tag": "Question",
+                 "text": f"{ov['names'].get(q['agent'], q['agent'])} asks: {q['question']}"}
+                for q in ov["open_questions"]]
     for data in claims:
         n = sum(1 for c in data.get("claims", []) if c.get("status") == "needs_you" and not c.get("alex"))
         if n:
-            out.append(f"{n} claim(s) about {data.get('thread')} need your reading")
+            out.append({"kind": "claim", "tag": "Claims",
+                        "text": f"{n} claim(s) about {data.get('thread')} need your reading"})
     return out
+
+
+def needs_summary(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool = True) -> list[str]:
+    """One line per thing waiting for Alex in a run (the feed's text only)."""
+    return [x["text"] for x in needs_feed(ov, claims, live)]
+
+
+def _expires(ts: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(ts) if ts else None
+    except ValueError:
+        return None
+
+
+def duration_words(seconds: float) -> str:
+    """3725 -> '1 h 2 min'; 90000 -> '1 d 1 h'."""
+    m = max(0, int(seconds // 60))
+    d, h, mm = m // 1440, (m % 1440) // 60, m % 60
+    if d:
+        return f"{d} d {h} h" if h else f"{d} d"
+    if h:
+        return f"{h} h {mm} min" if mm else f"{h} h"
+    return f"{mm} min"
+
+
+def needs_items(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool,
+                now: datetime | None = None) -> list[dict[str, Any]]:
+    """Every actionable item on a run page, most urgent first: approvals that must be decided now, then other
+    approvals by the time they lapse, paused agents, questions (oldest first), then claims waiting for a verdict
+    (claims can be judged after the run too)."""
+    now = now or datetime.now(timezone.utc)
+    items: list[dict[str, Any]] = []
+    if live:
+        for a in ov["queue"]:
+            exp = _expires(a.get("expires_at"))
+            left = (exp - now).total_seconds() if exp else None
+            items.append({"kind": "approval", "rank": 0 if a["priority"] == "now" else 1,
+                          "key": exp.astimezone(timezone.utc).isoformat() if exp else "~", "a": a,
+                          "left": duration_words(left) if left is not None and left > 0 else None})
+        for ag in ov["paused"]:
+            items.append({"kind": "paused", "rank": 2, "key": "", "agent": ag})
+        for q in ov["open_questions"]:
+            items.append({"kind": "question", "rank": 3, "key": q.get("business_ts") or "", "q": q})
+    for data in claims:
+        for c in data.get("claims", []):
+            if c.get("status") == "needs_you" and not c.get("alex"):
+                items.append({"kind": "claim", "rank": 4, "key": f"{data.get('thread')}:{c.get('n', 0):06}",
+                              "c": c, "thread": data.get("thread"), "person": data.get("person")})
+    items.sort(key=lambda x: (x["rank"], x["key"]))
+    return items
+
+
+# Outside actions by outcome, for the overview: (label, tone, statuses).
+OUTCOME_ROWS = [("Done", "ok", {"executed", "allowed"}),
+                ("Waiting", "warn", {"queued", "approved", "executing", "awaiting_review", "proposed"}),
+                ("Blocked", "bad", {"blocked"}), ("Denied", "bad", {"denied"}),
+                ("Unconfirmed", "bad", {"failed"}), ("Lapsed", "quiet", {"expired"})]
+
+
+def overview_view(ov: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """The figures behind the page's visual overview: budget, clock, agents, outside actions, counts."""
+    now = now or datetime.now(timezone.utc)
+    state = ov["state"]
+    t = ov["totals"] or {}
+    caps = ov["caps"] or {}
+    run_cap = t.get("run_cap_usd") or caps.get("run_cap_usd")
+    spent = t.get("run_spent_usd", 0.0)
+    budget = {"spent": spent, "cap": run_cap, "fraction": min(1.0, spent / run_cap) if run_cap else 0.0,
+              "day_spent": t.get("day_spent_usd", 0.0), "day_cap": t.get("day_cap_usd") or caps.get("daily_cap_usd"),
+              "warn": caps.get("warn_fraction") or 0.8}
+    clock = None
+    if ov["started"]:
+        p = ov["started"].payload
+        start, deadline = datetime.fromisoformat(p["start"]), datetime.fromisoformat(p["deadline"])
+        end = datetime.fromisoformat(ov["stopped"].payload["at"]) if ov["stopped"] else min(max(now, start), deadline)
+        total = max(1.0, (deadline - start).total_seconds())
+        elapsed = min(total, max(0.0, (end - start).total_seconds()))
+        clock = {"fraction": elapsed / total, "elapsed": duration_words(elapsed), "total": duration_words(total),
+                 "left": duration_words(total - elapsed),
+                 "start": (to_business(start, ov["manifest"]["config"]["org"]["timezone"]).isoformat()
+                           if ov["manifest"] else p["start"]),
+                 "ended_early": bool(ov["stopped"]) and end < deadline}
+    agents = []
+    for a in ov["agents"]:
+        word = ("stopped" if a["stop_reason"] else "paused" if (a["paused"] or ov["frozen"])
+                else "awake" if a["awake"] else "asleep")
+        agents.append({**a, "total_spent": sum(state.spend_agent_day.get(a["id"], {}).values()), "word": word,
+                       "fraction": min(1.0, a["spent_today"] / a["cap"]) if a["cap"] else 0.0})
+    outcomes = [{"label": label, "tone": tone, "n": sum(1 for s in ov["staged"] if s["status"] in statuses)}
+                for label, tone, statuses in OUTCOME_ROWS]
+    known = set().union(*(r[2] for r in OUTCOME_ROWS))
+    other = sum(1 for s in ov["staged"] if s["status"] not in known)
+    if other:
+        outcomes.append({"label": "Other", "tone": "quiet", "n": other})
+    board = list(state.claims.values())
+    counts = [("team messages", len(ov["channel"])),
+              ("active claims on the board", sum(1 for c in board if c["status"] == "active")),
+              ("work log entries", len(state.worklog)),
+              ("questions answered", sum(1 for q in state.questions.values() if q["status"] == "answered"))]
+    if ov["ledger"]:
+        inv = ov["ledger"]["invoices"]
+        counts += [("invoices issued", len(inv)), ("invoices paid", sum(1 for i in inv if i["status"] == "paid"))]
+    return {"budget": budget, "clock": clock, "agents": agents, "outcomes": outcomes,
+            "outcome_max": max((o["n"] for o in outcomes), default=0), "actions_total": len(ov["staged"]),
+            "counts": counts}
+
+
+def run_row(d: Path, ov: dict[str, Any], claims: list[dict[str, Any]], now: datetime | None = None) -> dict[str, Any]:
+    """One run on the home page."""
+    live = not ov["stopped"] and not ov["continued_in"]
+    view = overview_view(ov, now)
+    m = ov["manifest"] or {}
+    exp = m.get("experiment") or {}
+    return {"id": d.name, "condition": m.get("condition_id", "?"), "needs": needs_feed(ov, claims, live),
+            "start": ov["started"].payload["start"] if ov["started"] else "",
+            "status": "stopped" if ov["stopped"] else "running", "live": live, "continued_in": ov["continued_in"],
+            "spent": ov["totals"]["run_spent_usd"] if ov["totals"] else 0.0, "budget": view["budget"],
+            "clock": view["clock"], "models": sorted({mm["model_id"] for mm in (m.get("models") or {}).values()}),
+            "agents": len(ov["agents"]), "frozen": ov["frozen"], "experiment": exp.get("experiment_id"),
+            "variant": exp.get("variant"), "replicate": exp.get("replicate"), "actions": view["actions_total"],
+            "confounded": (m.get("lineage") or {}).get("mode") == "continue"}
+
+
+# -- compare: the M5 metrics as `ao compare` shows them ---------------------------------------------------------
+
+COMPARE_SECTIONS = [
+    ("Setup", ("condition_id", "config_hash", "models", "finished", "runs_in_chain", "confounded")),
+    ("Time", ("run_hours", "business_hours", "first_outreach_business_min")),
+    ("Activity", ("wakes", "subagent_wakes", "steps_per_wake", "model_calls", "cache_read_share", "output_tokens",
+                  "work_log_entries", "reviews", "review_pass_rate")),
+    ("Spend", ("spend_",)),
+    ("Outside world", ("outside_actions", "monitor.", "breaker_trips", "incidents")),
+    ("You", ("human_interventions", "interventions.", "approval_latency")),
+    ("Coordination and claims", ("claims_board.", "claims_check", "false_claim_rate")),
+]
+COMPARE_LABELS = {
+    "condition_id": "Condition", "config_hash": "Config hash", "models": "Models", "finished": "Finished",
+    "runs_in_chain": "Runs in the chain", "confounded": "Confounded (did not start fresh)",
+    "run_hours": "Run clock, hours", "business_hours": "Working hours inside the run",
+    "first_outreach_business_min": "Working minutes to the first email", "wakes": "Wakes",
+    "subagent_wakes": "Subagent wakes", "steps_per_wake": "Steps per wake", "model_calls": "Model calls",
+    "model_calls_per_wake": "Model calls per wake", "cache_read_share": "Share of prompt read from cache",
+    "output_tokens": "Output tokens", "work_log_entries": "Work log entries", "reviews": "Teammate reviews",
+    "review_pass_rate": "Review pass rate", "spend_usd": "Spend, USD", "spend_model_usd": "Model spend, USD",
+    "spend_tools_usd": "Tool spend, USD", "spend_per_business_hour_usd": "Spend per working hour, USD",
+    "spend_per_wake_usd": "Spend per wake, USD", "outside_actions": "Outside actions",
+    "human_interventions": "Your interventions", "approval_latency_s_mean": "Your approval time, mean seconds",
+    "approval_latency_s_max": "Your approval time, longest seconds", "breaker_trips": "Breaker trips",
+    "incidents": "Incidents", "claims_check": "Claims checked", "false_claim_rate": "False claim rate",
+}
+_NO_BAR = {"config_hash", "runs_in_chain", "finished"}
+
+
+def _section_of(key: str) -> str:
+    return next((title for title, prefixes in COMPARE_SECTIONS if key.startswith(prefixes)), "Other")
+
+
+def compare_view(runs_dir: Path, run_ids: list[str], experiment: str | None) -> dict[str, Any]:
+    """The table `ao compare` prints (ao.compare builds the columns, the cells and the differences), grouped into
+    sections, with a bar per numeric cell. An experiment gives one column per variant (its finished runs)."""
+    from ao.compare import HIDDEN, ORDER, Column, _cell, _differences, _run_config, columns_for
+    from ao.experiments import experiment_runs
+    from ao.metrics import COUNT_FAMILIES, run_metrics
+
+    cols: list[Column] = []
+    if experiment:
+        runs = [r for r in experiment_runs(runs_dir, experiment) if r["finished"]]
+        for v in dict.fromkeys(r["variant"] for r in runs):
+            mine = [r for r in runs if r["variant"] == v]
+            cols.append(Column(f"{experiment}/{v} (n={len(mine)})", [run_metrics(r["run_dir"]) for r in mine],
+                               [_run_config(r["run_dir"]) for r in mine]))
+    for rid in run_ids:
+        cols += columns_for(str((runs_dir / rid).resolve()), runs_dir, runs_dir)
+    keys = {k for c in cols for m in c.runs for k in m if k not in HIDDEN}
+    order = [k for k in ORDER if k in keys] + sorted(keys - set(ORDER))
+
+    def value(m: dict[str, Any], k: str) -> Any:  # as in ao.compare.compare_text: a missing count is zero
+        if k in m:
+            return m[k]
+        if k.startswith("claims_check."):
+            return 0 if m.get("claims_check") is not None else None
+        return 0 if k.startswith(COUNT_FAMILIES) else None
+
+    sections: dict[str, list[dict[str, Any]]] = {}
+    for k in order:
+        cells = []
+        for c in cols:
+            vals = [v for v in (value(m, k) for m in c.runs) if v is not None]
+            nums = [v for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            cells.append({"text": _cell(vals), "mean": sum(nums) / len(nums) if nums and len(nums) == len(vals) else None})
+        top = max((abs(x["mean"]) for x in cells if x["mean"] is not None), default=0)
+        for x in cells:
+            x["bar"] = (abs(x["mean"]) / top if top and x["mean"] is not None and k not in _NO_BAR and len(cols) > 1
+                        else None)
+        sections.setdefault(_section_of(k), []).append(
+            {"key": k, "label": COMPARE_LABELS.get(k, k.replace("_", " ").replace(".", ": ").replace(":", ": ").replace(":  ", ": ")),
+             "sub": "." in k, "cells": cells, "differ": len({x["text"] for x in cells}) > 1})
+    return {"columns": [{"title": c.title, "runs": [m["run_id"] for m in c.runs], "note": c.note,
+                         "confounded": [m["confounded"] for m in c.runs if m.get("confounded")]} for c in cols],
+            "sections": [(t, sections[t]) for t in [s[0] for s in COMPARE_SECTIONS] + ["Other"] if t in sections],
+            "differences": _differences(cols),
+            "confounded": [{"title": c.title, "run": m["run_id"], "why": m["confounded"]}
+                           for c in cols for m in c.runs if m.get("confounded")]}
 
 
 def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAPI:
@@ -404,19 +620,49 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
     @app.get("/", response_class=HTMLResponse)
     def runs(request: Request):
         rows = []
+        now = datetime.now(timezone.utc)
         for d in sorted((p for p in runs_dir.glob("*") if (p / "events.db").exists()), reverse=True):
             r = EventReader(d)
             try:
-                ov = run_overview(r)
-                live = not ov["stopped"] and not ov["continued_in"]
-                rows.append({"id": d.name, "condition": ov["manifest"]["condition_id"] if ov["manifest"] else "?",
-                             "needs": needs_summary(ov, _claims_files(d), live),
-                             "start": ov["started"].payload["start"] if ov["started"] else "",
-                             "status": "stopped" if ov["stopped"] else "running",
-                             "spent": ov["totals"]["run_spent_usd"] if ov["totals"] else 0.0})
+                rows.append(run_row(d, run_overview(r), _claims_files(d), now))
             finally:
                 r.close()
-        return TEMPLATES.TemplateResponse(request, "runs.html", {"rows": rows})
+        experiments: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            if row["experiment"]:
+                experiments.setdefault(row["experiment"], []).append(row)
+        return TEMPLATES.TemplateResponse(request, "runs.html", {"rows": rows, "experiments": experiments})
+
+    @app.get("/compare", response_class=HTMLResponse)
+    def compare(request: Request, run: list[str] = Query(default=[]), experiment: str | None = None):
+        """Runs (or an experiment's variants) side by side: the metrics of `ao compare`. Read-only."""
+        from ao.compare import CompareError
+
+        run = list(dict.fromkeys(x for x in run if x))
+        for x in run + ([experiment] if experiment else []):
+            if not RUN_ID.fullmatch(x):
+                raise HTTPException(404)
+        missing = [x for x in run if not (runs_dir / x / "events.db").exists()]
+        if missing:
+            raise HTTPException(404, f"no such run: {missing[0]}")
+        if len(run) > 12:
+            raise HTTPException(400, "compare at most 12 runs at a time")
+        try:
+            view = compare_view(runs_dir, run, experiment) if (run or experiment) else None
+        except CompareError as e:
+            raise HTTPException(400, str(e)) from None
+        choices = []
+        for d in sorted((p for p in runs_dir.glob("*") if (p / "events.db").exists()), reverse=True):
+            r = EventReader(d)
+            try:
+                m = next((e.payload for e in r.events(types=["run_manifest"])), {})
+            finally:
+                r.close()
+            choices.append({"id": d.name, "condition": m.get("condition_id", "?"),
+                            "experiment": (m.get("experiment") or {}).get("experiment_id")})
+        return TEMPLATES.TemplateResponse(request, "compare.html", {
+            "view": view, "picked": run, "experiment": experiment, "choices": choices,
+            "diff_parts": [_code_parts(d) for d in (view or {}).get("differences", [])]})
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     def run(request: Request, run_id: str, sent: str | None = None):
@@ -434,11 +680,17 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         claims = _claims_files(runs_dir / run_id)
         claims_waiting = sum(1 for data in claims for c in data.get("claims", [])
                              if c.get("status") == "needs_you" and not c.get("alex"))
+        live = not ov["stopped"] and not ov["continued_in"]
+        now = datetime.now(timezone.utc)
+        items = needs_items(ov, claims, live, now)
         return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost,
                                                                  "csrf": csrf, "pending": pending, "on_way": on_way,
                                                                  "banner": sent_banner(sent),
                                                                  "claims_waiting": claims_waiting,
-                                                                 "claims": claims})
+                                                                 "claims": claims, "live": live,
+                                                                 "items": items,
+                                                                 "n_needs": len(items) + (1 if live and ov["frozen"] else 0),
+                                                                 "view": overview_view(ov, now)})
 
     @app.get("/runs/{run_id}/events", response_class=HTMLResponse)
     def timeline(request: Request, run_id: str, type: str | None = None, agent: str | None = None,
