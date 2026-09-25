@@ -121,6 +121,8 @@ class AgentScheduler:
         self.stopped_reason: str | None = None
         self.next_decision: WakeDecision | None = None
         self.is_blocked: Callable[[], bool] | None = None  # circuit breakers (M2)
+        self.in_wake = False  # a wake is running now (the run must not end early under it)
+        self.wakes_this_run = 0
 
     def notify_mention(self) -> None:
         self.state.pending_mention = True
@@ -196,7 +198,12 @@ class AgentScheduler:
             self.state.sleep_until = None
             day = actual.astimezone(ZoneInfo(self.tz)).date()
             self.state.wakes_by_date[day] = self.state.wakes_by_date.get(day, 0) + 1
-            await self.wake(self.agent_id, reason)
+            self.in_wake = True
+            self.wakes_this_run += 1
+            try:
+                await self.wake(self.agent_id, reason)
+            finally:
+                self.in_wake = False
             self.state.last_end = self.clock.now()
         if self.stopped_reason is None:
             self.stopped_reason = "deadline"

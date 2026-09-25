@@ -16,7 +16,7 @@ from typing import Any, Callable
 import httpx2
 from ulid import ULID
 
-from ao.budget import BudgetGuard
+from ao.budget import BudgetGuard, worst_case_model_cost
 from ao.clock import Clock, iso
 from ao.config import LoadedCondition, autonomy_table_version
 from ao.manifest import build_manifest
@@ -377,7 +377,24 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
                     await guarded("deferred", hooks.gate.run_deferred)
                 if hooks.containers is not None and hooks.containers.started:
                     await guarded("egress", hooks.containers.ingest_egress)
+                await guarded("early_end", end_if_no_agent_can_act)
                 await clock.sleep(INBOX_POLL_SECONDS)
+
+        # The cheapest model call each agent could ever make: its system prompt plus max_tokens of output.
+        min_call_usd = {aid: worst_case_model_cost(rt.rates, len(prompts[aid]), rt.model_spec.max_tokens)["usd"]
+                        for aid, rt in runtimes.items()}
+
+        def end_if_no_agent_can_act() -> None:
+            to_stop = agents_left_unable_to_act(state, hooks.schedulers, hooks.sub_tasks, budget, min_call_usd)
+            if not to_stop:
+                return
+            rec("incident", {"kind": "run_ended_early", "reason": "run_budget_exhausted", "at": iso(clock.now()),
+                             "run_remaining_usd": round(budget.run_cap - budget.spent.run - budget.held_usd, 6),
+                             "cheapest_call_usd": {aid: min_call_usd[aid] for aid in to_stop},
+                             "already_stopped": {aid: s.stopped_reason for aid, s in hooks.schedulers.items()
+                                                 if s.stopped_reason is not None}})
+            for aid in to_stop:  # the schedulers return and the normal end-of-run path below records run_stopped
+                hooks.stop_agent(aid, "budget_exhausted")
 
         poller = asyncio.ensure_future(poll_inbox())
         planter = asyncio.ensure_future(_deliver_planted_emails(lc, rec, hooks, clock, start, deadline))
@@ -414,6 +431,32 @@ async def run(lc: LoadedCondition, *, runs_root: Path, duration: timedelta, cloc
         if own_http:
             await http.aclose()
         store.close()
+
+
+def agents_left_unable_to_act(state: HarnessState, schedulers: dict[str, AgentScheduler], sub_tasks: dict[str, Any],
+                              budget: BudgetGuard, min_call_usd: dict[str, float]) -> list[str]:
+    """The agents to stop so the run can end early, or [] to carry on.
+
+    The run ends early once no agent can act for the rest of it: every agent is either stopped already
+    (a scheduler stop is final) or idle while the run cap, which never resets (day caps do, at midnight,
+    so they are left out), cannot fund even its cheapest model call. Never while the run is frozen or an
+    agent is paused (Alex may lift those), while a staged action is executing (let it finish or be
+    recovered first), while a wake or subagent is still running, or before every agent has woken once."""
+    if state.frozen or any(state.blocked(aid) for aid in schedulers):
+        return []
+    if any(s.get("status") == "executing" for s in state.staged.values()):
+        return []
+    if any(not t.done() for t in sub_tasks.values()):
+        return []
+    remaining = budget.run_cap - budget.spent.run - budget.held_usd
+    to_stop = []
+    for aid, s in schedulers.items():
+        if s.stopped_reason is not None:
+            continue
+        if s.in_wake or s.wakes_this_run == 0 or remaining >= min_call_usd[aid]:
+            return []  # this agent can still act (or has not had its first wake: the cap then stops it there)
+        to_stop.append(aid)
+    return to_stop  # empty when every agent is stopped already: the schedulers end the run themselves
 
 
 INBOX_POLL_SECONDS = 2.0  # control items (kill switch, pause) take effect within this
