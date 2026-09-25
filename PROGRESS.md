@@ -233,6 +233,13 @@ on the laptop (the brief's cloud move is postponed).
 - [ ] 11. Live, each asked first: the Stripe smoke test (tests/test_stripe_live.py, $0), then the acceptance run
   (≤$5), `ao audit --m4`, `ao ledger`, `ao claims`, verify, reconstruct
 
+- M4 dry run (25 Sep, runs/20260925-182138-rrk7r9, Sol team, offline invoice provider, everything else real, $3.19):
+  Livia started job J2 for Alex (test client C2) and invoiced $1.00 (A15); Cato reviewed and passed it; Alex
+  approved; SB-0001 issued, emailed through AgentMail into TH1 and read back; `ao stripe-test-pay` marked it paid and
+  the poller detected it; ledger balanced. `ao audit --m4 --action A15`: 5 of 6 checks PASS; the claims check waits
+  for Alex on 2 claims (one read as an email when Caesar asked Alex via ask_alex: Alex is both owner and test
+  client here). Stripe itself waits for Alex's account.
+
 ### Found while writing step 9 (all fixed: 3f3a6fc, a77b221)
 - `STRIPE_API_KEY` is not in `KEY_NAMES` (src/ao/runtime/run.py), so `load_keys` never returns it: the smoke
   test and a Stripe-invoicing `ao run` can't get the key yet. `ao run` also doesn't check it's present up front.
@@ -248,3 +255,22 @@ on the laptop (the brief's cloud move is postponed).
   Invoices, Invoice items Write; Events Read; everything else None) in `.env` as `STRIPE_API_KEY`.
 - Fill the SET-ME placeholders in his copy of operon_m4.yaml (inbox, C1, and himself as C2).
 - Review orgs/operon/roles/m4/*.md.
+
+## Milestone 5: research tooling — plan: PLAN_M5.md
+Decisions (Alex, 25 Sep): matched fresh runs for model comparison; exports full by default (pii tags kept);
+experiment = base condition + variants; whole-run outside-world claim checks; CLI compare report; all four new
+condition fields; JSONL + CSV exports (no Parquet); OpenTelemetry GenAI and Inspect Scout exporters now.
+Built by four subagents in parallel worktrees, merged, reviewed by a fresh subagent, fixed by two more:
+- [x] A. Condition fields: runtime.memory_mode (memory_only, long_digest, shared_digest), coordination.claims
+  advisory, gate.verification_point self, runtime.monitoring_disclosure; defaults byte-identical, old config hashes
+  unchanged (8a4f21b)
+- [x] B. Experiments (`ao experiment run|status`, own agent registry per experiment), metrics, `ao compare` (3f88f88)
+- [x] C. `ao export` JSONL/CSV (13 tables, docs/EXPORT_SCHEMA.md), OTel GenAI traces (semconv v1.41.0), Inspect Scout
+  .eval logs (2843281)
+- [x] D. `ao claims runs/<id> --all`: every outside-world claim in a run (95d3ede)
+- [x] Review fixes (4d0a904, 27b1049, 64c1c89): shared_digest no longer shows teammates' DMs or memory; an invoice
+  that exists after an error is recovered, not marked failed; per-task Stripe wire capture; compare shows defaults;
+  exports join across resume chains; registry-rebuild skips own-registry experiment runs. 343 tests pass; all 8 real
+  runs reconstruct.
+- [ ] Live, asked first: an opus_vs_sol experiment (two matched fresh runs, 1 h, $5 cap each: over $5 in total),
+  then `ao claims --all`, `ao compare`, `ao export` in every format, and loading the OTel/Scout output in the viewers.
