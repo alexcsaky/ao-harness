@@ -1,27 +1,94 @@
 {% extends "base.html" %}
 {% block poll %}/version{% endblock %}
+{% block style %}
+.runs { list-style: none; margin: 8px 0; padding: 0; border: 1px solid var(--rule); border-radius: var(--radius);
+        background: var(--sheet); }
+.run { display: grid; grid-template-columns: 2em minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(5em, auto);
+       gap: 6px 18px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--rule); }
+.run:first-child { border-top: 0; }
+.run .name a { font-weight: 700; font-size: 17px; }
+.run .name .small { overflow-wrap: anywhere; }
+.run .bar { margin: 4px 0 2px; height: 8px; }
+.run .fig { font-size: 14px; }
+.run .needs-n { text-align: right; }
+.run .pill { font-size: 13px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--need-wash);
+             color: var(--need); white-space: nowrap; text-decoration: none; }
+.run input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--you); }
+.compare-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 12px 0 0; }
+.feedrun .strip-body ul { list-style: none; padding: 0; margin: 8px 0 4px; }
+.feedrun .strip-body li { display: flex; gap: 10px; align-items: baseline; padding: 3px 0; }
+.feedrun .tag.t-now { background: var(--need); color: var(--on-fill); }
+.feedrun .tag.t-paused { background: var(--stop-wash); color: var(--stop); }
+.feedrun .tag.t-question { background: var(--you-wash); color: var(--you); }
+.feedrun .tag.t-claim { background: var(--wash); color: var(--muted); }
+.exps { list-style: none; padding: 0; margin: 8px 0; }
+.exps li { padding: 8px 0; border-bottom: 1px solid var(--rule); }
+@media (max-width: 760px) {
+  .run { grid-template-columns: 2em minmax(0, 1fr) minmax(0, 1fr); }
+  .run .name { grid-column: span 2; }
+  .run .fig { grid-column: 2 / span 1; } .run .fig + .fig { grid-column: 3 / span 1; }
+  .run .needs-n { grid-column: 2 / span 2; text-align: left; }
+}
+{% endblock %}
 {% block body %}
 <h1>Runs</h1>
-<p class="lede">Each run is one experiment: a team, its settings and everything it did. Open one to see what needs you.</p>
-{% if not rows %}<p class="muted">No runs yet. Start one with <code>uv run ao run config/conditions/operon_m0.yaml</code>.</p>{% endif %}
-{% set live = rows|selectattr('status', 'equalto', 'running')|list %}
+<p class="lede">Each run is one experiment: a team, its settings and everything it did. Anything waiting for you, from any run, is gathered first.</p>
+
 {% set asks = rows|selectattr('needs')|list %}
-<section class="needs {{ 'calm' if not asks }}">
-  <h2>{% if asks %}Needs you{% else %}Nothing needs you right now{% endif %}</h2>
-  {% for r in asks %}<div class="ask"><p class="headline"><a href="/runs/{{ r.id }}#needs">{{ r.condition }}</a>
-    <span class="muted small">{{ r.id }}</span></p>
-    <ul>{% for n in r.needs %}<li>{{ n }}</li>{% endfor %}</ul></div>{% endfor %}
-  {% if not asks %}<p class="muted">Approvals, questions and paused agents from every running run, and claims waiting for your reading from any run, appear here.</p>{% endif %}
+{% set n_asks = asks|map(attribute='needs')|map('length')|sum %}
+<section id="needs" class="tray {{ 'hot' if asks }}" aria-labelledby="needs-h">
+  <div class="tray-head">
+    <h2 id="needs-h">{% if asks %}Needs you <span class="count num">{{ n_asks }}</span>{% else %}Nothing needs you right now{% endif %}</h2>
+    <span class="sub">Approvals, questions and paused agents from every running run, and claims waiting for your reading from any run. Open a run to act.</span>
+  </div>
+  {% for r in asks %}
+  {% set urgent = r.needs|selectattr('kind', 'equalto', 'now')|list %}
+  <div class="strip feedrun k-approval {{ 'now' if urgent }}"><span class="rail"></span><div class="strip-body">
+    <div class="strip-top"><p class="headline"><a href="/runs/{{ r.id }}#needs">{{ r.condition }}</a></p>
+      <span class="when"><span class="id">{{ r.id }}</span></span></div>
+    <ul>{% for n in r.needs %}<li><span class="tag t-{{ n.kind }}">{{ n.tag }}</span><span>{{ n.text }}</span></li>{% endfor %}</ul>
+    <p class="meta"><a href="/runs/{{ r.id }}#needs">Open this run to act</a></p>
+  </div></div>
+  {% endfor %}
 </section>
-{% if live %}<h2>Running now</h2>
-<ul class="feed">{% for r in live %}
-<li><span class="when">{{ r.start[:16].replace('T', ' ') }}</span><div><a href="/runs/{{ r.id }}"><strong>{{ r.condition }}</strong></a>
-<span class="tone ok">Running</span><div class="small muted">{{ r.id }}. ${{ '%.2f'|format(r.spent) }} spent so far.</div></div></li>
-{% endfor %}</ul>{% endif %}
-{% set done = rows|selectattr('status', 'equalto', 'stopped')|list %}
+
+{% if not rows %}<p class="muted">No runs yet. Start one with <code>uv run ao run config/conditions/operon_m0.yaml</code>.</p>{% endif %}
+
+{% macro run_li(r) %}
+<li class="run">
+  <input type="checkbox" name="run" value="{{ r.id }}" aria-label="Compare {{ r.id }}" form="compare-form">
+  <div class="name"><a href="/runs/{{ r.id }}">{{ r.condition }}</a>
+    {% if r.live %}{% if r.frozen %}<span class="tone bad">Frozen</span>{% else %}<span class="tone ok">Running</span>{% endif %}
+    {% elif r.continued_in %}<span class="tone quiet">Carried on in {{ r.continued_in }}</span>{% else %}<span class="tone quiet">Finished</span>{% endif %}
+    {% if r.confounded %}<span class="small warn">continued from an earlier run</span>{% endif %}
+    <div class="small muted"><span class="id">{{ r.id }}</span>. {{ r.models|join(', ') }}{% if r.agents %}, {{ r.agents }} agent{{ '' if r.agents == 1 else 's' }}{% endif %}.
+      {% if r.experiment %}Experiment {{ r.experiment }}, variant {{ r.variant }} #{{ r.replicate }}.{% endif %}</div></div>
+  <div class="fig"><span class="num">${{ '%.2f'|format(r.spent) }}</span>{% if r.budget.cap %} <span class="muted">of ${{ '%.2f'|format(r.budget.cap) }}</span>
+    <div class="bar {{ 'over' if r.budget.fraction >= 1 else 'hot' if r.budget.fraction >= r.budget.warn }}" role="img" aria-label="{{ '%.0f'|format(100 * r.budget.fraction) }}% of the budget"><span style="width: {{ '%.1f'|format(100 * r.budget.fraction) }}%"></span></div>{% endif %}</div>
+  <div class="fig">{% if r.clock %}{{ r.clock.elapsed }} <span class="muted">of {{ r.clock.total }}</span>
+    <div class="bar time" role="img" aria-label="{{ '%.0f'|format(100 * r.clock.fraction) }}% of the planned duration"><span style="width: {{ '%.1f'|format(100 * r.clock.fraction) }}%"></span></div>
+    <span class="small muted">from {{ r.clock.start[:16].replace('T', ' ') }}</span>{% else %}<span class="muted">not started</span>{% endif %}</div>
+  <div class="needs-n">{% if r.needs %}<a class="pill" href="/runs/{{ r.id }}#needs">{{ r.needs|length }} need{{ 's' if r.needs|length == 1 }} you</a>{% else %}<span class="small muted">{{ r.actions }} outside action{{ '' if r.actions == 1 else 's' }}</span>{% endif %}</div>
+</li>
+{% endmacro %}
+
+<form id="compare-form" method="get" action="/compare"></form>
+{% set live_rows = rows|selectattr('live')|list %}
+{% if live_rows %}<h2>Running now</h2>
+<ul class="runs">{% for r in live_rows %}{{ run_li(r) }}{% endfor %}</ul>{% endif %}
+{% set done = rows|rejectattr('live')|list %}
 {% if done %}<h2>Finished</h2>
-<ul class="feed">{% for r in done %}
-<li><span class="when">{{ r.start[:16].replace('T', ' ') }}</span><div><a href="/runs/{{ r.id }}"><strong>{{ r.condition }}</strong></a>
-<div class="small muted">{{ r.id }}. ${{ '%.2f'|format(r.spent) }} spent.</div></div></li>
-{% endfor %}</ul>{% endif %}
+<ul class="runs">{% for r in done %}{{ run_li(r) }}{% endfor %}</ul>{% endif %}
+{% if rows|length > 1 %}
+<div class="compare-bar"><button type="submit" form="compare-form">Compare the ticked runs</button>
+<span class="small muted">Tick two or more runs to see their metrics side by side (the same figures as <code>ao compare</code>).</span></div>
+{% endif %}
+
+{% if experiments %}
+<h2>Experiments</h2>
+<ul class="exps">{% for eid, rs in experiments.items() %}
+<li><a href="/compare?experiment={{ eid }}"><strong>{{ eid }}</strong>: compare its variants</a>
+<span class="small muted">{{ rs|length }} run{{ '' if rs|length == 1 else 's' }}, variants {{ rs|map(attribute='variant')|unique|join(', ') }}.</span></li>
+{% endfor %}</ul>
+{% endif %}
 {% endblock %}
