@@ -145,7 +145,20 @@ A continuous wake costs about $1.10: 16-23 steps, with context growing to about 
     own IP address. Checked live at no cost (GET /v1/models): own container 200; the same secret from
     another container 401.
   - operon_m3.yaml has Alex's inbox (operon-support@agentmail.to) and the friendly contact; kept out of git.
-  - Still to do: Gmail setup, then the acceptance run.
+  - Gmail: skipped for now (Alex, 24 Sep).
+  - Acceptance run 1 (runs/20260924-223537-a8s52a, operon_m3, $5 cap, $4.13 spent): Livia emailed the friendly
+    contact (A2, approved by Alex, sent via AgentMail, read back: recipient, subject, approved text with footer,
+    threading and attachments all match; AgentMail's free plan appends "Sent via AgentMail"). Her reply arrived
+    and was threaded into TH2 from its In-Reply-To (TH1 is Alex's reply to the smoke test). Seen on the way:
+    worst-case budget holds (~$0.80 per Opus call at max_tokens 32k) leave ~$3.50-4 of real work in a $5 cap;
+    Livia's spend-rate breaker ($3/h) paused her right after the send; Marcus was paused by Alex to save budget.
+  - Follow-up run (runs/20260925-011144-cea3c0, continue-run, $1.20): Livia stayed paused, so no follow-up email yet.
+  - Checks: verify --lineage PASS (2 runs), reconstruct PASS (both), audit --m3 --thread TH2: thread complete and
+    threaded PASS; claims FAIL: 5 of 6 claims marked contradicted, all true on inspection. The checker has no
+    claim type for "Alex told us X" (checked against his messages) and treats drafted/staged emails as sent.
+    Fix proposed to Alex; not yet made.
+  - Fixed during the run: the UI confirms Alex's actions at once and updates itself (8d0f7d2, 967d47f); the inbound
+    poller survives any error (aefe872). Next runs use operon_m3_sol (all agents on GPT-6 Sol, f8ffd4d).
 
 ## M3 notes
 - Everything is tested offline against fakes built from the providers' docs (tests/fake_agentmail.py, fake_gmail.py) and a fake container backend. Nothing in M3 has touched a real provider or Docker yet.
