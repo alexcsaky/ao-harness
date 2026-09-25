@@ -77,8 +77,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             if not key:
                 print("Refusing: Stripe invoicing needs STRIPE_API_KEY in .env (a restricted test key, rk_test_...).")
                 return 2
-            if key.startswith(("sk_live_", "rk_live_")) and not inv.live:
-                print("Refusing: STRIPE_API_KEY is a live key; this condition only allows Stripe test mode.")
+            if not key.startswith(("sk_test_", "rk_test_")) and not inv.live:
+                print("Refusing: STRIPE_API_KEY is not a test key (a live key?); this condition only allows Stripe "
+                      "test mode.")
                 return 2
     key_for = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     for a in cond.agents:

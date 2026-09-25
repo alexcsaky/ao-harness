@@ -30,8 +30,10 @@ def test_form_encoding_and_live_keys():
     assert form_encode({"b": 1, "a": True, "metadata": {"z": "1", "ao_action_id": "A7"}, "n": None}) == \
         b"a=true&b=1&metadata%5Bao_action_id%5D=A7&metadata%5Bz%5D=1"
     assert is_live_key("rk_live_x") and is_live_key("sk_live_x") and not is_live_key("rk_test_x")
-    with pytest.raises(ValueError, match="live key"):
+    with pytest.raises(ValueError, match="not a test key"):
         StripeInvoices(httpx2.AsyncClient(), "sk_live_abc")
+    with pytest.raises(ValueError, match="not a test key"):  # a key we can't classify is not treated as test
+        StripeInvoices(httpx2.AsyncClient(), "pk_something")
     with pytest.raises(ValueError, match="not set"):
         StripeInvoices(httpx2.AsyncClient(), None)
     assert StripeInvoices(httpx2.AsyncClient(), "rk_live_abc", allow_live=True).test_mode is False
@@ -105,7 +107,8 @@ async def test_payments_are_detected_by_polling_events():
     assert paid.status == "paid"
     got, cursor = await p.payments_since(cursor)
     assert [(g.action_id, g.amount_cents, g.currency) for g in got] == [("A7", 45000, "USD")]
-    assert (await p.payments_since(cursor))[0] == []  # nothing new after the cursor
+    again, _ = await p.payments_since(cursor)  # polls look back 10 minutes: the gate drops what it has seen
+    assert [g.provider_event_id for g in again] == [got[0].provider_event_id]
 
 
 async def test_marking_paid_is_refused_on_a_live_key():
@@ -128,3 +131,22 @@ async def test_sandbox_invoices_behave_the_same(tmp_path):
     got, cursor = await p.payments_since(None)
     assert [(g.action_id, g.amount_cents) for g in got] == [("A7", 45000)] and (await p.payments_since(cursor))[0] == []
     world.close()
+
+
+async def test_a_half_built_draft_is_resumed_not_duplicated():
+    """Review finding (25 Sep): the response to the first invoice item was lost, leaving a one-line draft."""
+    fake = FakeStripe()
+    fake.lose_response_on = "/invoiceitems"
+    with pytest.raises(ProviderError):
+        await stripe(fake).issue(draft())
+    fake.idem.clear()  # even with the idempotency keys gone
+    found = await stripe(fake).find(draft())
+    assert found.status == "draft" and len(found.lines) == 1
+    done = await stripe(fake).resume(draft(), found)
+    assert verify_issued(draft(), done)[0] and len(fake.invoices) == 1 and len(fake.items) == 2
+
+
+async def test_find_matches_this_runs_action_not_an_older_runs_a1():
+    fake = FakeStripe()
+    await stripe(fake).issue(draft(idem="old-run.A7"))
+    assert await stripe(fake).find(draft(idem="new-run.A7")) is None

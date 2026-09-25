@@ -89,6 +89,9 @@ def ledger_from_events(events: list[Any]) -> Ledger:
         p = e.payload
         aid = p["action_id"]
         if e.type == "invoice_created":
+            if not p.get("ok", True):  # issued, but not what Alex approved (and never sent): not posted
+                led.issues.append(f"{aid}: the provider's invoice does not match what was approved; not posted")
+                continue
             if aid in led.invoices:
                 led.issues.append(f"{aid}: invoice recorded twice")
                 continue

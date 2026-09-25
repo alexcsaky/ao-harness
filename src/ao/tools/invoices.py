@@ -17,7 +17,13 @@ from ao.gate.proposal import Proposal
 from ao.gate.rules import Finding, commitment_findings, free_text_payee
 from ao.money import Money
 from ao.tools.registry import Tool, ToolOutcome
-from ao.tools.sandbox import RATIONALE, InvoiceLine, _target
+from ao.tools.sandbox import RATIONALE, _target
+
+
+class InvoiceLine(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str = Field(min_length=1, max_length=300)
+    amount_usd: float = Field(ge=0.01, le=1_000_000)  # at least one cent (smaller rounds to a $0 line)
 
 
 class SendInvoiceArgs(BaseModel):
@@ -55,7 +61,7 @@ async def send_invoice(args: SendInvoiceArgs, ctx: Any) -> ToolOutcome:
                                                             "records."))
     elif client.get("opted_out"):
         findings.insert(0, Finding("opted_out", "block", "Not permitted: this client asked not to be emailed."))
-    findings += commitment_findings({"message": args.message})
+    findings += commitment_findings(texts)  # the covering message and every line
     first = client is not None and client["id"] not in st.invoiced
     total = Money.of(0)
     for ln in lines:

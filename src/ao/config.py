@@ -527,6 +527,9 @@ class Condition(Strict):
             raise ValueError("sandbox tools need both a gate and a sandbox section")
         if any("send_invoice" in a.tools for a in self.agents) and (self.outside is None or self.outside.invoicing is None):
             raise ValueError("send_invoice needs outside.invoicing (M4)")
+        uses_create = any("create_invoice" in a.tools for a in self.agents)
+        if uses_create and self.outside is not None and self.outside.invoicing is not None:
+            raise ValueError("create_invoice (M2 sandbox) can't be used with outside.invoicing; use send_invoice")
         if self.gate is not None:
             bad = set(self.gate.agent_overrides) - set(ids)
             if bad:

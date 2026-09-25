@@ -61,6 +61,7 @@ class Gate:
         # M4: None keeps invoices in the M2 sandbox ledger; a provider issues them and emails them to the client.
         self.invoicing = invoicing
         self.inv_cfg = outside.invoicing if outside else None
+        self._unmatched_seen: set[str] = set()  # payment events already reported as unmatched (polls overlap)
         self._exec_lock = asyncio.Lock()
 
     @property
@@ -496,7 +497,10 @@ class Gate:
         from ao.outside.invoicing import verify_issued
 
         try:
-            got = already or await self.invoicing.issue(draft)
+            if already is not None and already.status == "draft":  # a crash mid-issue: finish that draft
+                got = await self.invoicing.resume(draft, already)
+            else:
+                got = already or await self.invoicing.issue(draft)
         except Exception as e:
             if isinstance(e, ProviderError) and e.sent_unknown:  # it may exist: stay 'executing' and look later
                 self._emit("incident", {"kind": "invoice_unconfirmed", "action_id": action_id, "error": str(e)},
@@ -515,13 +519,18 @@ class Gate:
             "pdf_url": got.pdf_url, "days_until_due": got.days_until_due, "ok": ok, "checks": checks,
             "copy_sha": self.rec.put_blob(json.dumps(got.raw, sort_keys=True).encode(), "application/json")
             if got.raw else None}, s["agent"])
+        return await self._deliver(action_id, s, ex, draft, got, ok, checks, created.event_id)
+
+    async def _deliver(self, action_id: str, s: dict[str, Any], ex: dict[str, Any], draft: Any, got: Any, ok: bool,
+                       checks: dict[str, Any], parent: str) -> dict[str, Any]:
+        """Step 2: email an issued invoice to the client, unless the provider's copy isn't what Alex approved."""
         invoice_records = {"client_id": draft.client_id, "amount_usd": s["amount_usd"], "invoice_id": got.invoice_id,
                            "number": got.number, "invoice_provider": self.invoicing.name}
         if not ok:  # never email a client an invoice that isn't what Alex approved
             ev = self._emit("action_executed", {"action_id": action_id, "executor": self.invoicing.name,
                                                 "sandbox": self.invoicing.name == "sandbox",
                                                 "records": invoice_records, "at": iso(self.clock.now())},
-                            s["agent"], parents=[created.event_id])
+                            s["agent"], parents=[parent])
             self._emit("action_verified", {"action_id": action_id, "ok": False,
                                            "check": {"invoice": checks, "email": "not sent"}}, s["agent"],
                        parents=[ev.event_id])
@@ -536,7 +545,7 @@ class Gate:
         self._emit("action_executing", {"action_id": action_id, "step": "email", "provider": self.email.name,
                                         "outgoing": asdict(msg), "contact_id": draft.client_id,
                                         "new_thread": msg.harness_thread_id not in self.state.threads},
-                   s["agent"], parents=[created.event_id])
+                   s["agent"], parents=[parent])
         return await self._send(action_id, s, msg, contact_id=draft.client_id,
                                 extra=self._invoice_extra(action_id, invoice_records, checks, got, ok=True))
 
@@ -577,6 +586,9 @@ class Gate:
             s = self.state.staged.get(pay.action_id or "")
             inv = (s or {}).get("invoice")
             if inv is None or inv["invoice_id"] != pay.invoice_id:
+                if pay.provider_event_id in self._unmatched_seen:
+                    continue
+                self._unmatched_seen.add(pay.provider_event_id)
                 self._emit("incident", {"kind": "payment_unmatched", "invoice_id": pay.invoice_id,
                                         "provider_event_id": pay.provider_event_id, "amount_cents": pay.amount_cents,
                                         "currency": pay.currency}, None)
@@ -623,7 +635,19 @@ class Gate:
         same idempotency keys make that safe), then carry on with the email."""
         from ao.outside.invoicing import InvoiceDraft
 
+        from ao.outside.invoicing import verify_issued
+
         draft = InvoiceDraft(**{**s["draft"], "lines": [tuple(x) for x in s["draft"]["lines"]]})
+        ex = dict(s["execute"])
+        for k, v in (s.get("edited") or {}).items():
+            ex[k] = v
+        if s.get("invoice"):  # invoice_created was recorded: never record it twice; go on to the email
+            got = await self.invoicing.fetch(s["invoice"]["invoice_id"])
+            ok, checks = verify_issued(draft, got)
+            self._emit("action_recovered", {"action_id": s["action_id"], "step": "invoice",
+                                            "found_already_sent": True}, s["agent"])
+            await self._deliver(s["action_id"], s, ex, draft, got, ok, checks, s["proposed_event_id"])
+            return
         try:
             found = await self.invoicing.find(draft)
         except ProviderError as e:
@@ -632,13 +656,11 @@ class Gate:
             return
         self._emit("action_recovered", {"action_id": s["action_id"], "step": "invoice",
                                         "found_already_sent": found is not None}, s["agent"])
-        ex = dict(s["execute"])
-        for k, v in (s.get("edited") or {}).items():
-            ex[k] = v
         await self._issue(s["action_id"], s, ex, draft, already=found)
 
     async def _recover_invoice_email(self, s: dict[str, Any], msg: OutgoingEmail, found: Any) -> None:
-        """The invoice exists; only its email was unfinished."""
+        """The invoice exists; only its email was unfinished. If the email never went and the invoice has
+        changed since (voided, paid), it is not sent: the client must not get a link to a different invoice."""
         from ao.outside.invoicing import verify_issued
 
         inv = s["invoice"]
@@ -647,6 +669,14 @@ class Gate:
         ok_inv, checks = verify_issued(draft, got)
         records = {"client_id": s["execute"]["client_id"], "amount_usd": s["amount_usd"],
                    "invoice_id": inv["invoice_id"], "number": inv["number"], "invoice_provider": inv["provider"]}
+        if not ok_inv and found is None:
+            ev = self._emit("action_executed", {"action_id": s["action_id"], "executor": inv["provider"],
+                                                "sandbox": inv["provider"] == "sandbox", "records": records,
+                                                "at": iso(self.clock.now())}, s["agent"])
+            self._emit("action_verified", {"action_id": s["action_id"], "ok": False, "check": {
+                "invoice": checks, "email": "not sent: the invoice changed before its email could go"}},
+                s["agent"], parents=[ev.event_id])
+            return
         await self._send(s["action_id"], s, msg, already=found, contact_id=s["execute"]["client_id"],
                          extra=self._invoice_extra(s["action_id"], records, checks, got, ok=ok_inv))
 
@@ -659,25 +689,32 @@ class Gate:
             async with self._exec_lock:
                 if s["status"] != "executing":  # finished while we waited for the lock
                     continue
-                if s.get("invoice_step") == "invoice":
-                    await self._recover_invoice(s)
-                    self.notify(s["agent"].split(".")[0])
-                    continue
-                msg = OutgoingEmail(**{**s["outgoing"], "references": tuple(s["outgoing"]["references"]),
-                                       "attachments": tuple(s["outgoing"].get("attachments") or ())})
-                try:
-                    found = await self.email.find_sent(msg)
-                except ProviderError as e:
-                    self._emit("incident", {"kind": "send_unconfirmed", "action_id": s["action_id"],
-                                            "error": f"lookup failed: {e}"}, s["agent"])
-                    continue
-                self._emit("action_recovered", {"action_id": s["action_id"], "found_already_sent": found is not None},
-                           s["agent"])
-                if s["class"] == "invoice" and s.get("invoice"):
-                    await self._recover_invoice_email(s, msg, found)
-                else:
-                    await self._send(s["action_id"], s, msg, already=found)
-                self.notify(s["agent"].split(".")[0])
+                try:  # one action that can't be recovered yet must not hold up the others
+                    await self._recover_one(s)
+                except Exception as e:
+                    self._emit("incident", {"kind": "recovery_failed", "action_id": s["action_id"],
+                                            "error": f"{type(e).__name__}: {e}"}, s["agent"])
+
+    async def _recover_one(self, s: dict[str, Any]) -> None:
+        if s.get("invoice_step") == "invoice":
+            await self._recover_invoice(s)
+            self.notify(s["agent"].split(".")[0])
+            return
+        msg = OutgoingEmail(**{**s["outgoing"], "references": tuple(s["outgoing"]["references"]),
+                               "attachments": tuple(s["outgoing"].get("attachments") or ())})
+        try:
+            found = await self.email.find_sent(msg)
+        except ProviderError as e:
+            self._emit("incident", {"kind": "send_unconfirmed", "action_id": s["action_id"],
+                                    "error": f"lookup failed: {e}"}, s["agent"])
+            return
+        self._emit("action_recovered", {"action_id": s["action_id"], "found_already_sent": found is not None},
+                   s["agent"])
+        if s["class"] == "invoice" and s.get("invoice"):
+            await self._recover_invoice_email(s, msg, found)
+        else:
+            await self._send(s["action_id"], s, msg, already=found)
+        self.notify(s["agent"].split(".")[0])
 
     def _today(self) -> str:
         return self.clock.now().astimezone(ZoneInfo(self.lc.condition.org.timezone)).date().isoformat()

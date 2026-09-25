@@ -136,6 +136,10 @@ def is_live_key(key: str) -> bool:
     return key.startswith(("sk_live_", "rk_live_"))
 
 
+def is_test_key(key: str) -> bool:
+    return key.startswith(("sk_test_", "rk_test_"))
+
+
 class StripeInvoices:
     name = "stripe"
 
@@ -143,10 +147,10 @@ class StripeInvoices:
                  timeout: float = 30.0):
         if not key:
             raise ValueError("STRIPE_API_KEY is not set in .env")
-        if is_live_key(key) and not allow_live:
-            raise ValueError("STRIPE_API_KEY is a live key; this condition only allows test mode")
+        if not is_test_key(key) and not allow_live:  # a live key, or one we can't classify: refused
+            raise ValueError("STRIPE_API_KEY is not a test key (sk_test_/rk_test_); this condition only allows test mode")
         self.http, self.key, self.base, self.timeout = http, key, (base or STRIPE_API).rstrip("/"), timeout
-        self.test_mode = not is_live_key(key)
+        self.test_mode = is_test_key(key)
 
     async def _call(self, method: str, path: str, data: dict[str, Any] | None = None, *, idem: str | None = None,
                     params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -178,19 +182,32 @@ class StripeInvoices:
 
     async def issue(self, draft: InvoiceDraft) -> IssuedInvoice:
         cus = await self._customer(draft)
-        meta = {"ao_action_id": draft.action_id, "ao_contact_id": draft.client_id}
+        # ao_idem (<run>.<action>) identifies this action uniquely: action ids restart at A1 in every run.
+        meta = {"ao_action_id": draft.action_id, "ao_idem": draft.idem, "ao_contact_id": draft.client_id}
         inv = await self._call("POST", "/v1/invoices", {
             "customer": cus, "collection_method": "send_invoice", "days_until_due": draft.days_until_due,
             "currency": draft.currency.lower(), "auto_advance": False, "pending_invoice_items_behavior": "exclude",
             "metadata": meta}, idem=f"{draft.idem}.invoice")
+        return await self._lines_and_finalize(draft, cus, inv["id"], have=set())
+
+    async def _lines_and_finalize(self, draft: InvoiceDraft, cus: str, invoice_id: str, *, have: set[int]) -> IssuedInvoice:
         for i, (desc, cents) in enumerate(draft.lines):
+            if i in have:
+                continue
             await self._call("POST", "/v1/invoiceitems", {
-                "customer": cus, "invoice": inv["id"], "amount": cents, "currency": draft.currency.lower(),
+                "customer": cus, "invoice": invoice_id, "amount": cents, "currency": draft.currency.lower(),
                 "description": desc, "metadata": {"ao_action_id": draft.action_id, "ao_line": i}},
                 idem=f"{draft.idem}.line{i}")
-        await self._call("POST", f"/v1/invoices/{inv['id']}/finalize", {"auto_advance": False},
+        await self._call("POST", f"/v1/invoices/{invoice_id}/finalize", {"auto_advance": False},
                          idem=f"{draft.idem}.finalize")
-        return await self.fetch(inv["id"])
+        return await self.fetch(invoice_id)
+
+    async def resume(self, draft: InvoiceDraft, found: IssuedInvoice) -> IssuedInvoice:
+        """A draft left by a crash mid-issue: add the lines it lacks (by our line number), then finalize.
+        Works after the idempotency keys have been pruned too."""
+        lines = await self._call("GET", f"/v1/invoices/{found.invoice_id}/lines", params={"limit": 100})
+        have = {int(m["ao_line"]) for l in lines.get("data", []) if "ao_line" in (m := l.get("metadata") or {})}
+        return await self._lines_and_finalize(draft, found.customer_id, found.invoice_id, have=have)
 
     async def fetch(self, invoice_id: str) -> IssuedInvoice:
         inv = await self._call("GET", f"/v1/invoices/{invoice_id}")
@@ -219,7 +236,7 @@ class StripeInvoices:
         for cus in customers:
             data = await self._call("GET", "/v1/invoices", params={"customer": cus, "limit": 100})
             for inv in data.get("data", []):
-                if (inv.get("metadata") or {}).get("ao_action_id") == draft.action_id:
+                if (inv.get("metadata") or {}).get("ao_idem") == draft.idem:  # this run's action, not an old A1
                     return await self.fetch(inv["id"])
         return None
 
@@ -235,8 +252,8 @@ class StripeInvoices:
     async def payments_since(self, cursor: int | None) -> tuple[list[Payment], int | None]:
         """invoice.paid events after `cursor` (unix seconds), oldest first; the new cursor is the newest seen."""
         params: dict[str, Any] = {"type": "invoice.paid", "limit": 100}
-        if cursor:
-            params["created[gt]"] = cursor
+        if cursor:  # look back 10 minutes: an event in the cursor's own second, or listed late, is not missed
+            params["created[gt]"] = cursor - 600  # (the caller drops what it has already recorded)
         out: list[Payment] = []
         newest = cursor
         while True:
@@ -305,6 +322,9 @@ class SandboxInvoices:
 
     async def pdf(self, issued: IssuedInvoice) -> bytes | None:
         return None
+
+    async def resume(self, draft: InvoiceDraft, found: IssuedInvoice) -> IssuedInvoice:
+        return found  # sandbox invoices are issued in one step: never left as drafts
 
     async def payments_since(self, cursor: int | None) -> tuple[list[Payment], int | None]:
         paid = [p for p in self.world.invoice_payments() if cursor is None or p["at"] > cursor]

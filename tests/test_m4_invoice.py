@@ -28,7 +28,8 @@ def m4_cond(review=False):
                                  "poll_seconds": 30},
                        "invoicing": {"provider": "stripe", "api_base": "https://api.stripe.test", "poll_seconds": 60},
                        "containers": {}}
-    data["agents"][0]["tools"] += ["start_job", "send_invoice", "ledger_view"]
+    data["agents"][0]["tools"] = [t for t in data["agents"][0]["tools"] if t != "create_invoice"] + [
+        "start_job", "send_invoice", "ledger_view"]  # M4 invoices replace the M2 sandbox tool
     if review:
         data["gate"]["review_required"] = {"invoice": ["marcus"]}
         data["agents"][1]["tools"] += ["review_item"]
@@ -275,3 +276,52 @@ async def test_stripe_test_pay_goes_through_the_inbox_and_is_detected_like_any_p
     assert [e.payload["action_id"] for e in evs if e.type == "invoice_paid"] == ["A1"]
     assert [e.payload["reason"] for e in evs if e.type == "incident" and e.payload["kind"] == "test_pay_refused"] == \
         ["the invoice is paid"]
+
+
+async def test_a_crash_after_some_lines_finishes_the_same_draft(tmp_path):
+    """Review finding: a lost response mid-way used to leave a one-line draft, a failed action and a wrong ledger."""
+    stripe = FakeStripe()
+    stripe.lose_response_on = "/invoiceitems"
+    res, stripe, mail = await run_m4(tmp_path, stripe=stripe)
+    evs = events(res.run_dir)
+    assert len(stripe.invoices) == 1 and len(stripe.items) == 2 and len(mail.sent()) == 1
+    assert next(iter(stripe.invoices.values()))["status"] == "open"
+    assert next(e.payload for e in evs if e.type == "action_verified" and e.payload["action_id"] == "A1")["ok"]
+    assert run_ledger(res.run_dir).problems() == []
+
+
+async def test_a_crash_after_the_invoice_is_recorded_does_not_record_it_twice(tmp_path, monkeypatch):
+    from ao.gate.gate import Gate
+
+    real, calls = Gate.invoice_email, {"n": 0}
+
+    def flaky(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the process died here")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Gate, "invoice_email", flaky)
+    res, stripe, mail = await run_m4(tmp_path)
+    evs = events(res.run_dir)
+    assert [e.type for e in evs].count("invoice_created") == 1 and len(mail.sent()) == 1
+    assert run_ledger(res.run_dir).problems() == []
+    assert next(e.payload for e in evs if e.type == "action_verified" and e.payload["action_id"] == "A1")["ok"]
+
+
+async def test_an_invoice_voided_before_its_email_went_is_never_emailed(tmp_path):
+    stripe, mail = FakeStripe(), FakeAgentMail(INBOX)
+    mail.fail_next_send = 502  # the email is unconfirmed; recovery comes a minute later
+
+    async def world(clock, run_dir):
+        await clock.sleep(60)
+        ib_add(run_dir, clock, "approve", action_id="A1")
+        await clock.sleep(5)
+        stripe._post(f"/v1/invoices/{next(iter(stripe.invoices))}/void", {})  # voided in Stripe meanwhile
+
+    res, _, _ = await team_run(tmp_path, {"livia": invoicer(), "marcus": idle}, minutes=6, lc=m4_cond(),
+                               agentmail=mail, stripe=stripe, during=world, container_backend=FakeBackend())
+    evs = events(res.run_dir)
+    assert mail.sent() == []
+    v = next(e.payload for e in evs if e.type == "action_verified" and e.payload["action_id"] == "A1")
+    assert not v["ok"] and v["check"]["email"].startswith("not sent")
