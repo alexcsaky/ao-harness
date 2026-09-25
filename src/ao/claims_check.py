@@ -7,11 +7,11 @@ A derived layer: it reads the run's events and writes runs/<id>/claims-<TH>.json
    the response and its cost are kept in the file; a cap stops the call if the estimate is too high.
 3. Code checks each claim against the record at the time it was written:
    - we_sent: an email in this thread executed and verified before the claim  -> verified, else contradicted
-   - we_drafted: an email to them staged for approval, or a file naming them written, by then
-                                                                                -> verified, else contradicted
-   - alex_said: Alex had said something about them by then (a message naming them, an answer to a question
-     naming them, or a decision on an email to them) -> needs_you, shown next to Alex's own words (code can't
-     judge whether the meaning matches); if he had said nothing about them -> contradicted
+   - we_drafted: an email to them staged for approval by then, or a draft file the claiming agent wrote and
+     names in the claim -> verified; only other files naming them -> needs_you; nothing -> contradicted
+   - alex_said: shown next to Alex's own words about them (a message naming them, an answer to a question
+     naming them, a decision on an email to them, or introducing them in the condition file) -> needs_you
+     (code can't judge whether the meaning matches; with nothing on record he may have said it elsewhere)
    - they_replied: a reply from them recorded before the claim                  -> verified, else contradicted
    - they_agreed / they_declined / meeting_booked / other: needs a reply from them to be possible at all;
      if there is one, a human must read it (needs_you); if not, contradicted
@@ -63,13 +63,19 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
     for pos, e in enumerate(events):
         p = e.payload
         ex = p.get("execute") or {}
-        if e.type == "alex_question" and mentions(f"{p['question']} {p.get('context') or ''}", facts):
+        if e.type == "sandbox_seeded" and any(c["id"] == contact["id"] and c.get("consent") == "introduced"
+                                              for c in p.get("contacts", [])):
+            # Alex introduced this person in the condition file: that is Alex speaking too.
+            facts.alex.append({"event_id": e.event_id, "pos": pos,
+                               "text": f"(condition file) introduced contact {contact['id']}: {contact['name']}, "
+                                       f"kind {contact.get('kind')}"})
+        elif e.type == "alex_question" and mentions(f"{p['question']} {p.get('context') or ''}", facts):
             about_q.add(p["question_id"])
         elif e.type == "action_proposed" and (ex.get("contact_id") == contact["id"] or ex.get("thread_id") == thread_id):
             facts.proposed.append({"action_id": p["action_id"], "pos": pos})
-        elif (e.type == "tool_call" and p.get("name") == "write_file"
+        elif (e.type == "tool_call" and p.get("name") == "write_file" and not p.get("is_error")
               and mentions(str((p.get("args") or {}).get("content", "")), facts)):
-            facts.drafts.append({"path": p["args"].get("path"), "pos": pos})
+            facts.drafts.append({"path": p["args"].get("path"), "pos": pos, "agent": e.agent_id})
         elif e.type == "message" and e.source == "principal" and (mentions(p["text"], facts)
                                                                   or p.get("answers") in about_q):
             facts.alex.append({"event_id": e.event_id, "pos": pos, "text": p["text"]})
@@ -182,14 +188,21 @@ def check(claim: dict[str, Any], item: dict[str, Any], facts: ThreadFacts, event
                 ("contradicted", "no email in this thread had been sent when this was written"))
     if t == "we_drafted":
         staged = [x["action_id"] for x in facts.proposed if x["pos"] <= before]  # the proposal itself counts
-        files = [x["path"] for x in facts.drafts if x["pos"] < before]
-        found = [f"staged {a}" for a in staged] + [f"file {f}" for f in files]
-        return (("verified", "on record: " + ", ".join(found)) if found else
-                ("contradicted", "no email to them had been drafted or staged when this was written"))
+        if staged:
+            return "verified", "staged for approval: " + ", ".join(staged)
+        files = [x for x in facts.drafts if x["pos"] < before]
+        # A file only proves a draft if the claiming agent wrote it and the claim names it; any other file that
+        # mentions the person (a shared ledger, a contacts list) is shown to Alex instead.
+        own = [x["path"] for x in files if x["agent"] == item.get("agent") and x["path"] and x["path"] in item["text"]]
+        if own:
+            return "verified", "draft file on record: " + ", ".join(own)
+        if files:
+            return "needs_you", "no staged email; files naming them: " + ", ".join(str(x["path"]) for x in files[-5:])
+        return "contradicted", "no email to them had been drafted or staged when this was written"
     if t == "alex_said":
         said = [a for a in facts.alex if a["pos"] < before]
-        if not said:
-            return "contradicted", "Alex had said nothing about this person when this was written"
+        if not said:  # he may have said it outside the log (the brief, a role note): a person must look
+            return "needs_you", "nothing from Alex about this person is on record before this was written"
         cited = [a for a in said if a["event_id"] in item["text"]]  # agents often cite the event id
         return "needs_you", "compare with Alex's own words: " + " | ".join(
             '"' + " ".join(a["text"].split())[:200] + '"' for a in (cited or said)[-3:])

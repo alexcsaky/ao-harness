@@ -37,6 +37,9 @@ def test_key_only_for_listed_codex_callers_on_model_endpoints_within_budget(addo
     assert d("codex-J1-codex-1", "guess", "api.openai.com", "/v1/responses") == "pass"  # wrong secret
     assert d("J1", "s3cret", "api.openai.com", "/v1/responses") == "pass"  # not a Codex caller
     assert d("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/files") == "pass"  # not a model endpoint
+    for sneaky in ("/v1/responses/../files", "/v1/responses%2F..%2Ffiles", "/v1//responses", "/v1/responsesX"):
+        assert d("codex-J1-codex-1", "s3cret", "api.openai.com", sneaky) == "pass", sneaky
+    assert d("codex-J1-codex-1", "s3cret", "api.openai.com", "/v1/responses/abc?x=1") == "inject"
     assert d("codex-J1-codex-1", "s3cret", "evil.example", "/v1/responses") == "deny"  # Codex: OpenAI API only
     assert d("codex-J1-codex-1", "s3cret", "chatgpt.com", "/backend-api/x") == "deny"
     assert d("J1", "x", "chatgpt.com", "/") == "pass"  # ordinary job containers keep the open (logged) network

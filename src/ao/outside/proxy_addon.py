@@ -65,6 +65,15 @@ def client_ip(peername) -> str:  # noqa: ANN001
     return ip[7:] if ip.startswith("::ffff:") else ip
 
 
+def model_path(path: str) -> bool:
+    """A model endpoint, exactly: '/v1/responses' or below it. Dot segments, doubled slashes and encoded dots or
+    slashes are refused, so '/v1/responses/../files' can't borrow the key (review finding, 25 Sep)."""
+    p = path.split("?", 1)[0].split("#", 1)[0]
+    if ".." in p or "//" in p or "%" in p or "\\" in p:
+        return False
+    return any(p == k or p.startswith(k + "/") for k in KEY_PATHS)
+
+
 def decide(caller: str, password: str, host: str, path: str, callers: dict[str, dict],
            spent: dict[str, float], ip: str = "") -> tuple[str, dict[str, str]]:
     """('pass' | 'inject' | 'refuse' | 'deny', headers to set). Pure, so it is tested without mitmproxy.
@@ -73,7 +82,7 @@ def decide(caller: str, password: str, host: str, path: str, callers: dict[str, 
     entry = callers.get(caller)
     if caller.startswith("codex-") and host not in KEY_HOSTS:
         return "deny", {}
-    wants_key = host in KEY_HOSTS and path.split("?", 1)[0].startswith(KEY_PATHS)
+    wants_key = host in KEY_HOSTS and model_path(path)
     if not (entry and wants_key and hmac.compare_digest(password, entry.get("secret", ""))):
         return "pass", {}
     if not entry.get("ip") or ip != entry["ip"]:  # the secret only works from its own container

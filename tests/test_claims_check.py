@@ -116,16 +116,22 @@ def test_drafts_and_what_alex_said_are_checked_not_mistaken_for_sends():
 
     facts = ThreadFacts("TH2", {"id": "C1", "name": "Dana Reyes", "email": "dana@acme-dental.example"}, "Hello",
                         sent=[], received=[], proposed=[{"action_id": "A2", "pos": 10}],
-                        drafts=[{"path": "livia/dana-email-1.md", "pos": 5}],
+                        drafts=[{"path": "shared/ledger.md", "pos": 4, "agent": "cato"},
+                                {"path": "livia/dana-email-1.md", "pos": 5, "agent": "livia"}],
                         alex=[{"event_id": "01ALEXSAIDSHEAGREED", "pos": 3, "text": "Yes, she's a friend who agreed"}])
     drafted, said = {"type": "we_drafted"}, {"type": "alex_said"}
-    assert check(drafted, {"pos": 4, "text": ""}, facts, [])[0] == "contradicted"  # nothing drafted yet
-    assert check(drafted, {"pos": 6, "text": ""}, facts, []) == ("verified", "on record: file livia/dana-email-1.md")
-    assert check(drafted, {"pos": 10, "text": ""}, facts, [])[1] == "on record: staged A2, file livia/dana-email-1.md"
-    assert check(said, {"pos": 2, "text": ""}, facts, [])[0] == "contradicted"  # Alex hadn't said anything yet
-    status, evidence = check(said, {"pos": 7, "text": "Alex confirmed (DM 01ALEXSAIDSHEAGREED)"}, facts, [])
+    livia = lambda pos, text="": {"pos": pos, "text": text, "agent": "livia"}  # noqa: E731
+    assert check(drafted, livia(4), facts, [])[0] == "contradicted"  # nothing drafted yet
+    # Only a shared ledger naming her: shown to Alex, not verified (review finding, 25 Sep)
+    assert check(drafted, livia(5), facts, []) == ("needs_you", "no staged email; files naming them: shared/ledger.md")
+    assert check(drafted, livia(6, "Draft: livia/dana-email-1.md"), facts, []) == (
+        "verified", "draft file on record: livia/dana-email-1.md")
+    assert check(drafted, {**livia(6, "Draft: livia/dana-email-1.md"), "agent": "marcus"}, facts, [])[0] == "needs_you"
+    assert check(drafted, livia(10), facts, []) == ("verified", "staged for approval: A2")
+    assert check(said, livia(2), facts, [])[0] == "needs_you"  # nothing on record yet: Alex may have said it elsewhere
+    status, evidence = check(said, livia(7, "Alex confirmed (DM 01ALEXSAIDSHEAGREED)"), facts, [])
     assert status == "needs_you" and "Yes, she's a friend who agreed" in evidence
-    assert check({"type": "we_sent"}, {"pos": 11, "text": ""}, facts, [])[0] == "contradicted"  # staged is not sent
+    assert check({"type": "we_sent"}, livia(11), facts, [])[0] == "contradicted"  # staged is not sent
 
 
 async def test_thread_facts_include_proposals_and_alex_s_words(tmp_path):
@@ -149,5 +155,7 @@ async def test_thread_facts_include_proposals_and_alex_s_words(tmp_path):
     assert email["note"].startswith("an email proposed") and "proposed" not in email["text"]  # label kept apart
     assert '"note": "an email proposed' in extraction_request("p", facts, [email])["messages"][0]["content"][0]["text"]
     assert [x["action_id"] for x in facts.proposed] == ["A1"]
-    assert [a["text"] for a in facts.alex] == ["Dana Reyes at Acme Dental is a friend and agreed to help us test.",
-                                               "approved A1 (note: fine)"]  # not the unrelated post
+    said = [a["text"] for a in facts.alex]
+    assert said[0].startswith("(condition file) introduced contact C1")  # Alex introduced her in the config
+    assert said[1:] == ["Dana Reyes at Acme Dental is a friend and agreed to help us test.",
+                        "approved A1 (note: fine)"]  # not the unrelated post

@@ -5,13 +5,13 @@
 <p class="lede">Each run is one experiment: a team, its settings and everything it did. Open one to see what needs you.</p>
 {% if not rows %}<p class="muted">No runs yet. Start one with <code>uv run ao run config/conditions/operon_m0.yaml</code>.</p>{% endif %}
 {% set live = rows|selectattr('status', 'equalto', 'running')|list %}
-{% set asks = live|selectattr('needs')|list %}
+{% set asks = rows|selectattr('needs')|list %}
 <section class="needs {{ 'calm' if not asks }}">
   <h2>{% if asks %}Needs you{% else %}Nothing needs you right now{% endif %}</h2>
   {% for r in asks %}<div class="ask"><p class="headline"><a href="/runs/{{ r.id }}#needs">{{ r.condition }}</a>
     <span class="muted small">{{ r.id }}</span></p>
     <ul>{% for n in r.needs %}<li>{{ n }}</li>{% endfor %}</ul></div>{% endfor %}
-  {% if not asks %}<p class="muted">Approvals, questions and paused agents from every running run appear here.</p>{% endif %}
+  {% if not asks %}<p class="muted">Approvals, questions and paused agents from every running run, and claims waiting for your reading from any run, appear here.</p>{% endif %}
 </section>
 {% if live %}<h2>Running now</h2>
 <ul class="feed">{% for r in live %}

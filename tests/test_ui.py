@@ -164,3 +164,23 @@ def test_sent_banner_only_echoes_known_words():
     assert sent_banner("answer.Q1") == "Your answer to Q1 was sent."
     assert sent_banner("freeze.") == "The kill switch was sent."
     assert sent_banner("answer.<script>") is None and sent_banner("rm.x") is None and sent_banner(None) is None
+
+
+async def test_ui_forms_update_in_place_and_polling_reads_the_inbox_read_only(tmp_path):
+    """The page script is served; run ids are strict; the 3-second check never writes a run's inbox; finished runs
+    still list claims waiting for Alex on the home page (review findings, 25 Sep)."""
+    import json as _json
+
+    result, _, _ = await scripted_run(tmp_path, script, minutes=5)
+    c = TestClient(create_app(tmp_path, allowed_hosts=["testserver"]))
+    js = c.get("/static/live.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"] and "scrollTo" in js.text
+    assert '<script src="/static/live.js">' in c.get("/runs/testrun").text
+    assert c.get("/runs/D:evil/version").status_code == 404 and c.get("/runs/a.b/version").status_code == 404
+    before = sorted(p.name for p in result.run_dir.iterdir())
+    c.get("/version"), c.get("/runs/testrun/version")
+    assert sorted(p.name for p in result.run_dir.iterdir()) == before  # no inbox created or migrated by a GET
+    (result.run_dir / "claims-TH1.json").write_text(_json.dumps({"thread": "TH1", "person": "Dana", "items": [], "claims": [
+        {"n": 1, "status": "needs_you", "alex": None}]}), encoding="utf-8")
+    home = c.get("/").text
+    assert "1 claim(s) about TH1 need your reading" in home  # a finished run, still in the feed

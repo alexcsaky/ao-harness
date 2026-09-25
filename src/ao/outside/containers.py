@@ -239,7 +239,7 @@ class ContainerManager:
         self.callers[caller] = agent
         digest = await asyncio.to_thread(self.backend.image_digest, image)
         self.rec("container_started", {"name": name, "image": image, "digest": digest, "caller": caller,
-                                       "codex": bool(codex), "user": user, "limits": {
+                                       "codex": bool(codex), "key_armed": caller in self._secrets, "user": user, "limits": {
                                            "cpus": self.cfg.cpus, "memory_mb": self.cfg.memory_mb,
                                            "pids": self.cfg.pids}}, agent_id=agent)
         return cid

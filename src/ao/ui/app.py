@@ -13,6 +13,7 @@ import hmac
 import json
 import re
 import secrets
+import sqlite3
 from datetime import datetime, timezone
 from urllib.parse import parse_qs
 from pathlib import Path
@@ -38,7 +39,7 @@ TEMPLATES.env.filters["hm"] = lambda ts: datetime.fromisoformat(ts).strftime("%a
 
 
 def _open(runs_dir: Path, run_id: str) -> EventReader:
-    if "/" in run_id or "\\" in run_id or run_id.startswith("."):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):  # also rules out Windows drive paths like "D:x"
         raise HTTPException(404)
     d = runs_dir / run_id
     if not (d / "events.db").exists():
@@ -181,13 +182,19 @@ def _claims_files(run_dir: Path) -> list[dict[str, Any]]:
 
 def _pending(run_dir: Path) -> list[dict[str, Any]]:
     """Alex's actions the run hasn't picked up yet (it reads the inbox every 2 seconds)."""
-    if not (run_dir / "inbox.db").exists():
+    db = run_dir / "inbox.db"
+    if not db.exists():
         return []
-    ib = Inbox(run_dir)
+    # Read-only: opening an Inbox would set WAL mode and migrate the table (the pages ask every 3 seconds).
+    conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
-        return ib.pending()
+        rows = conn.execute("SELECT id, created_at, kind, to_agent, question_id, action_id FROM inbox "
+                            "WHERE consumed_at IS NULL ORDER BY id").fetchall()
+    except sqlite3.Error:
+        return []
     finally:
-        ib.close()
+        conn.close()
+    return [dict(zip(("id", "created_at", "kind", "to_agent", "question_id", "action_id"), r)) for r in rows]
 
 
 SENT_WORDS = {"answer": "Your answer to {} was sent", "approve": "You approved {}", "deny": "You denied {}",
@@ -206,9 +213,12 @@ def sent_banner(sent: str | None) -> str | None:
     return SENT_WORDS[kind].format(ref) + "."
 
 
-def needs_summary(ov: dict[str, Any], claims: list[dict[str, Any]]) -> list[str]:
-    """One line per thing waiting for Alex in a run: the home page's feed."""
-    out = [f"Approve or deny: {a['sentence']} ({a['action_id']})" for a in ov["queue"]]
+def needs_summary(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool = True) -> list[str]:
+    """One line per thing waiting for Alex in a run: the home page's feed. A finished run can only still need
+    claim verdicts (ao claims usually runs after the run)."""
+    out = [f"Approve or deny: {a['sentence']} ({a['action_id']})" for a in ov["queue"]] if live else []
+    if not live:
+        ov = {**ov, "open_questions": [], "paused": []}
     out += [f"{ov['names'].get(q['agent'], q['agent'])} asks: {q['question']}" for q in ov["open_questions"]]
     out += [f"{a['name']} is paused" for a in ov["paused"]]
     for data in claims:
@@ -321,6 +331,13 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             r.close()
         return f"{run_dir.name}:{seq}:{len(_pending(run_dir))}"
 
+    @app.get("/static/live.js")
+    def live_js():
+        from fastapi.responses import Response
+
+        return Response((Path(__file__).parent / "live.js").read_text(encoding="utf-8"),
+                        media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-store"})
+
     @app.get("/version", response_class=PlainTextResponse)
     def all_versions():
         """Changes whenever any run records an event or picks up one of Alex's actions (the pages poll it)."""
@@ -340,7 +357,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
                 ov = run_overview(r)
                 live = not ov["stopped"] and not ov["continued_in"]
                 rows.append({"id": d.name, "condition": ov["manifest"]["condition_id"] if ov["manifest"] else "?",
-                             "needs": needs_summary(ov, _claims_files(d)) if live else [],
+                             "needs": needs_summary(ov, _claims_files(d), live),
                              "start": ov["started"].payload["start"] if ov["started"] else "",
                              "status": "stopped" if ov["stopped"] else "running",
                              "spent": ov["totals"]["run_spent_usd"] if ov["totals"] else 0.0})
