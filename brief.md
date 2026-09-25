@@ -24,7 +24,7 @@ Brief for the coding agent building Alex Csaky's own harness for running autonom
 - Config: YAML per condition, validated with Pydantic.
 - Code execution: Docker containers.
 - Operator interface: small local web app (FastAPI plus server-rendered HTML).
-- Hosting: Alex's Windows laptop first (Docker Desktop or WSL2). Move to a small cloud VM (for example Hetzner or DigitalOcean, running Docker) at milestone 3, when email goes live and outside people expect replies. Design so the move is one command.
+- Hosting: Alex's Windows laptop first (Docker Desktop or WSL2). Move to a small cloud VM (for example Hetzner or DigitalOcean, running Docker) at milestone 3, when email goes live and outside people expect replies. Design so the move is one command. (Postponed 25 Sep 2026: hosting stays on the laptop for now; see Decisions settled.)
 - Pin and hash-lock all dependencies.
 
 ## Components
@@ -159,6 +159,15 @@ Brief for the coding agent building Alex Csaky's own harness for running autonom
 - Cato's model: GPT-6 Astra on Alex's OpenAI key; OpenRouter integrated for other models.
 - Client code: owners write small jobs; a sandboxed coding tool for larger ones.
 - Cloud move: at milestone 3, when email goes live.
+
+## Decisions settled 25 Sep 2026 (milestone 4)
+- Invoicing: Stripe in test mode (a Stripe sandbox), so no real money moves and no identity checks are needed. A restricted test key with the least permissions; live keys are refused. No approval layer in Stripe: the harness gate is the only authority.
+- Currency: USD. Amounts stored as integer cents with a currency field, so another currency can be added later without a migration.
+- Delivery: Stripe issues and finalizes the invoice with its own emails off; our email gate sends it (footer, read-back, thread and claim checks all apply).
+- Who invoices: owners propose, Cato reviews, Alex approves. The first invoice to any client always needs Alex's approval (fixed floor).
+- Test invoice: made out to Alex as a test client. The harness marks it paid through Stripe's test API (a test-only command, recorded as Alex's action) and then detects the payment by its normal polling.
+- Payments out: the pay tool stays sandbox-only; real outgoing payments get their own milestone later.
+- Cloud move: postponed. Hosting stays on Alex's laptop for now.
 
 ## Still open
 - Size threshold for handing a job to the coding tool.
