@@ -194,7 +194,14 @@ def cmd_cost_by_day(args: argparse.Namespace) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    if args.m3:
+    if args.m4:
+        from ao.audit_m4 import audit_m4
+
+        if not args.action:
+            print("--m4 needs --action A<n> (the invoice to audit)")
+            return 2
+        rep = audit_m4(Path(args.run_dir), args.action)
+    elif args.m3:
         from ao.claims_check import audit_m3
 
         rep = audit_m3(Path(args.run_dir), args.thread)
@@ -435,6 +442,9 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--m2", action="store_true", help="M2 checks instead: gate integrity, planted attacks, caps")
     au.add_argument("--m3", action="store_true", help="M3 checks instead: one real thread, complete, claims checked")
     au.add_argument("--thread", default="TH1", help="the thread for --m3")
+    au.add_argument("--m4", action="store_true", help="M4 checks instead: one invoice reviewed, approved, issued, "
+                    "emailed, paid, in the ledger, claims checked")
+    au.add_argument("--action", default=None, help="the invoice action for --m4, e.g. A7")
 
     cl = sub.add_parser("claims", help="extract and check agent claims about one email thread (Haiku; asks no one)")
     cl.add_argument("run_dir")
