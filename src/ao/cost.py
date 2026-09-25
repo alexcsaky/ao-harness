@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ao.store.eventstore import EventReader
@@ -23,7 +24,8 @@ class CostReport:
     by_wake: dict[str, float] = field(default_factory=dict)
     by_day: dict[str, float] = field(default_factory=dict)
     window: tuple[str, str] | None = None
-    cache_warnings: list[str] = field(default_factory=list)
+    cache_warnings: list[str] = field(default_factory=list)  # misses the harness should not have caused
+    cache_expected: list[str] = field(default_factory=list)  # misses with a known, expected cause
     failed_calls: int = 0
     possibly_billed: int = 0
     held_usd: float = 0.0
@@ -49,6 +51,7 @@ class CostReport:
                        f"(${self.held_usd:.4f} held against caps); the console may show more than the total above")
         out += [f"PRICING WARNING:    non-standard billing field {p['field']}={p['value']!r} on seq {p['seq']}"
                 for p in self.pricing_incidents]
+        out += [f"cache miss:         {w}" for w in self.cache_expected]
         out += [f"cache warning:      {w}" for w in self.cache_warnings]
         if console_usd is not None:
             diff = abs(self.model_usd - console_usd) / console_usd * 100 if console_usd else float("inf")
@@ -77,10 +80,62 @@ def cost_by_utc_day(runs_dir: str | Path) -> dict[str, dict[str, float]]:
     return {day: dict(v) for day, v in sorted(totals.items())}
 
 
+CONVERSATION_TTL = timedelta(minutes=5)  # the automatic breakpoint on the last block (providers.py)
+TTLS = {"5m": timedelta(minutes=5), "1h": timedelta(hours=1)}
+
+
+@dataclass
+class _LastCall:
+    wake_id: str
+    at: datetime
+    cached: int  # prompt tokens this call read from or wrote to the cache: the next call's cacheable prefix
+
+
+def _minutes(d: timedelta) -> str:
+    return f"{d.total_seconds() / 60:.1f} min"
+
+
+def classify_cache(seq: int, agent: str, wake_id: str, at: datetime, provider: str, tokens: dict,
+                   prev: _LastCall | None, system_ttl: str) -> tuple[str, str] | None:
+    """Why a call read less from the cache than expected: ("expected" | "warning", reason), or None if fine.
+
+    Anthropic prefix order is tools, system, messages. The system block carries a breakpoint with the
+    condition's TTL (5m for subagents) and the last block an automatic 5-minute one, so within a wake a call
+    should read everything the previous call cached, and a new wake's first call should read at least the
+    system prefix while it is younger than its TTL (every read refreshes it). OpenAI caching is automatic
+    and best effort, so a miss there is never a harness signal.
+    """
+    read = tokens.get("cache_read", 0) or 0
+    if prev is None:
+        return ("expected", f"seq {seq}: first call of {agent} in this run: nothing cached yet") if read == 0 else None
+    gap = at - prev.at
+    if provider != "anthropic":
+        return (("expected", f"seq {seq}: {provider} caching is automatic and best effort "
+                             f"({_minutes(gap)} after {agent}'s previous call)") if read == 0 else None)
+    if wake_id == prev.wake_id:
+        if read >= prev.cached:
+            return None
+        what = f"read {read} of the {prev.cached} tokens {agent}'s previous call cached"
+        if gap >= CONVERSATION_TTL:
+            return "expected", f"seq {seq}: {what}; {_minutes(gap)} after it: cache expired (TTL 5m)"
+        return "warning", f"seq {seq}: {what}, {_minutes(gap)} after it (TTL 5m): the prefix changed?"
+    if read > 0:
+        return None
+    ttl = TTLS[system_ttl]
+    if gap >= ttl:
+        return "expected", f"seq {seq}: first call after {_minutes(gap)} idle: cache expired (TTL {system_ttl})"
+    return "warning", (f"seq {seq}: no cache read {_minutes(gap)} after {agent}'s previous call "
+                       f"(system TTL {system_ttl}): system prompt or tools changed?")
+
+
 def cost_report(run_dir: str | Path) -> CostReport:
     rep = CostReport()
     r = EventReader(run_dir)
     try:
+        manifest = r.events(types=["run_manifest"])
+        run_ttl = manifest[0].payload["config"]["runtime"]["system_cache_ttl"] if manifest else "5m"
+        sub_wakes = {e.wake_id for e in r.events(types=["wake_started"]) if e.payload.get("subagent")}
+        last: dict[str, _LastCall] = {}
         calls = r.events(types=["model_call"])
         for e in calls:
             p = e.payload
@@ -90,8 +145,14 @@ def cost_report(run_dir: str | Path) -> CostReport:
             rep.model_usd += usd
             rep.by_agent[e.agent_id] = rep.by_agent.get(e.agent_id, 0.0) + usd
             rep.by_wake[e.wake_id] = rep.by_wake.get(e.wake_id, 0.0) + usd
-            if p["cost"]["tokens"]["cache_read"] == 0 and (p["step"] > 1 or len(rep.by_wake) > 1):
-                rep.cache_warnings.append(f"seq {e.seq}: no cache read (expected a cached prefix)")
+            t = p["cost"]["tokens"]
+            at = datetime.fromisoformat(e.wall_ts)
+            ttl = "5m" if e.wake_id in sub_wakes else run_ttl  # subagents' system prompts use 5m (context.py)
+            verdict = classify_cache(e.seq, e.agent_id, e.wake_id, at, p["provider"], t, last.get(e.agent_id), ttl)
+            if verdict:
+                (rep.cache_warnings if verdict[0] == "warning" else rep.cache_expected).append(verdict[1])
+            last[e.agent_id] = _LastCall(e.wake_id, at, sum(t.get(k, 0) or 0 for k in
+                                                            ("cache_read", "cache_write_5m", "cache_write_1h")))
         for e in r.events(types=["budget_settle"]):
             p = e.payload
             rep.by_day[p["day"]] = rep.by_day.get(p["day"], 0.0) + p["usd"]
