@@ -422,6 +422,24 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    from ao.report import report_markdown, write_report
+
+    out = Path(args.out) if args.out else None
+    html_out = Path(args.html) if args.html else None
+    try:
+        rep = write_report(args.targets, out, html_out, runs_dir=Path(args.runs_dir), root=Path.cwd())
+    except (ValueError, FileNotFoundError) as e:  # not a run folder or an experiment file
+        print(f"Refusing: {e}")
+        return 2
+    if out is None and html_out is None:
+        print(report_markdown(rep))
+    for p in (out, html_out):
+        if p is not None:
+            print(f"Wrote {p}")
+    return 0
+
+
 def cmd_test_pay(args: argparse.Namespace) -> int:
     """M4: mark a test-mode invoice paid. Written to the run's inbox, like the kill switch: the running harness
     does it (refusing anything but test mode) and records it as Alex's action."""
@@ -634,6 +652,14 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("targets", nargs="+", metavar="RUN_DIR|EXPERIMENT_FILE")
     cp.add_argument("--runs-dir", default="runs", help="where an experiment's runs are found")
     cp.set_defaults(func=cmd_compare)
+
+    rp = sub.add_parser("report", help="M5: a plain-English research summary of runs (or an experiment), markdown "
+                                       "and optionally a self-contained HTML page")
+    rp.add_argument("targets", nargs="+", metavar="RUN_DIR|EXPERIMENT_FILE")
+    rp.add_argument("--out", default=None, help="markdown file to write (default: print it)")
+    rp.add_argument("--html", default=None, help="also write a self-contained HTML page here")
+    rp.add_argument("--runs-dir", default="runs", help="where an experiment's runs are found")
+    rp.set_defaults(func=cmd_report)
 
     tp = sub.add_parser("stripe-test-pay", help="M4: mark a test-mode invoice paid (acceptance test only)")
     tp.add_argument("run_dir")
