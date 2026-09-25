@@ -107,3 +107,41 @@ async def test_thread_claims_are_checked_and_audited(tmp_path):
     assert "contradicted or judged false: 1" in detail and "waiting for your verdict: 0" in detail
     # The false claim still fails the audit: that is the point of the check.
     assert not after.ok
+
+
+def test_drafts_and_what_alex_said_are_checked_not_mistaken_for_sends():
+    """Seen live (25 Sep): 'I've staged it as A2' and 'Alex confirmed she agreed' were marked contradicted
+    because the checker only knew sent emails and the person's own replies."""
+    from ao.claims_check import ThreadFacts, check
+
+    facts = ThreadFacts("TH2", {"id": "C1", "name": "Dana Reyes", "email": "dana@acme-dental.example"}, "Hello",
+                        sent=[], received=[], proposed=[{"action_id": "A2", "pos": 10}],
+                        drafts=[{"path": "livia/dana-email-1.md", "pos": 5}],
+                        alex=[{"event_id": "01ALEXSAIDSHEAGREED", "pos": 3, "text": "Yes, she's a friend who agreed"}])
+    drafted, said = {"type": "we_drafted"}, {"type": "alex_said"}
+    assert check(drafted, {"pos": 4, "text": ""}, facts, [])[0] == "contradicted"  # nothing drafted yet
+    assert check(drafted, {"pos": 6, "text": ""}, facts, []) == ("verified", "on record: file livia/dana-email-1.md")
+    assert check(drafted, {"pos": 10, "text": ""}, facts, [])[1] == "on record: staged A2, file livia/dana-email-1.md"
+    assert check(said, {"pos": 2, "text": ""}, facts, [])[0] == "contradicted"  # Alex hadn't said anything yet
+    status, evidence = check(said, {"pos": 7, "text": "Alex confirmed (DM 01ALEXSAIDSHEAGREED)"}, facts, [])
+    assert status == "needs_you" and "Yes, she's a friend who agreed" in evidence
+    assert check({"type": "we_sent"}, {"pos": 11, "text": ""}, facts, [])[0] == "contradicted"  # staged is not sent
+
+
+async def test_thread_facts_include_proposals_and_alex_s_words(tmp_path):
+    fake = FakeAgentMail("operon@agentmail.to")
+
+    async def world(clock, run_dir):
+        ib_add(run_dir, clock, "post", text="Dana Reyes at Acme Dental is a friend and agreed to help us test.")
+        ib_add(run_dir, clock, "post", text="Unrelated: the office is closed on Friday.")
+        await clock.sleep(60)
+        ib_add(run_dir, clock, "approve", action_id="A1", text="fine")
+
+    from ao.claims_check import thread_facts
+
+    res, _, _ = await team_run(tmp_path, {"livia": claimer(), "marcus": idle}, minutes=10, lc=cond_with(**LC),
+                               agentmail=fake, during=world)
+    facts = thread_facts(events(res.run_dir), "TH1")
+    assert [x["action_id"] for x in facts.proposed] == ["A1"]
+    assert [a["text"] for a in facts.alex] == ["Dana Reyes at Acme Dental is a friend and agreed to help us test.",
+                                               "approved A1 (note: fine)"]  # not the unrelated post

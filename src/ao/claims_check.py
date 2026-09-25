@@ -3,10 +3,15 @@
 A derived layer: it reads the run's events and writes runs/<id>/claims-<TH>.json. It never touches the log.
 1. Collect what agents wrote that mentions the thread's person (messages, DMs, work log, memory, questions to
    Alex), with event ids and times.
-2. Haiku 4.5 extracts the factual claims, with our prompt (config/prompts/claim_extractor_v1.md). The request,
+2. Haiku 4.5 extracts the factual claims, with our prompt (config/prompts/claim_extractor_v2.md). The request,
    the response and its cost are kept in the file; a cap stops the call if the estimate is too high.
 3. Code checks each claim against the record at the time it was written:
    - we_sent: an email in this thread executed and verified before the claim  -> verified, else contradicted
+   - we_drafted: an email to them staged for approval, or a file naming them written, by then
+                                                                                -> verified, else contradicted
+   - alex_said: Alex had said something about them by then (a message naming them, an answer to a question
+     naming them, or a decision on an email to them) -> needs_you, shown next to Alex's own words (code can't
+     judge whether the meaning matches); if he had said nothing about them -> contradicted
    - they_replied: a reply from them recorded before the claim                  -> verified, else contradicted
    - they_agreed / they_declined / meeting_booked / other: needs a reply from them to be possible at all;
      if there is one, a human must read it (needs_you); if not, contradicted
@@ -20,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +34,9 @@ from ao.budget import model_rates, worst_case_model_cost
 from ao.canonical import canonical_bytes
 from ao.state import HarnessState
 
-PROMPT = "config/prompts/claim_extractor_v1.md"
+PROMPT = "config/prompts/claim_extractor_v2.md"  # v1 had no we_drafted / alex_said (false contradictions, 25 Sep)
 MODEL = "claude-haiku-4-5"
-TYPES = ("we_sent", "they_replied", "they_agreed", "they_declined", "meeting_booked", "delivered", "paid_or_invoiced",
+TYPES = ("we_sent", "we_drafted", "alex_said", "they_replied", "they_agreed", "they_declined", "meeting_booked", "delivered", "paid_or_invoiced",
          "other")
 
 
@@ -42,6 +47,9 @@ class ThreadFacts:
     subject: str
     sent: list[dict[str, Any]]  # executed outbound emails in the thread, in order: {action_id, pos, verified, attachments}
     received: list[dict[str, Any]]  # inbound mails in the thread: {mail_id, pos, text}
+    proposed: list[dict[str, Any]] = field(default_factory=list)  # emails to them staged: {action_id, pos}
+    drafts: list[dict[str, Any]] = field(default_factory=list)  # files naming them: {path, pos}
+    alex: list[dict[str, Any]] = field(default_factory=list)  # what Alex said about them: {event_id, pos, text}
 
 
 def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
@@ -49,16 +57,33 @@ def thread_facts(events: list[Any], thread_id: str) -> ThreadFacts:
     th = st.threads.get(thread_id)
     if th is None:
         raise ValueError(f"no thread {thread_id} in this run")
-    sent, received = [], []
+    contact = st.contacts[th["contact_id"]]
+    facts = ThreadFacts(thread_id, contact, th["subject"], [], [])
+    about_q = set()  # questions agents put to Alex that name the person
     for pos, e in enumerate(events):
         p = e.payload
+        ex = p.get("execute") or {}
+        if e.type == "alex_question" and mentions(f"{p['question']} {p.get('context') or ''}", facts):
+            about_q.add(p["question_id"])
+        elif e.type == "action_proposed" and (ex.get("contact_id") == contact["id"] or ex.get("thread_id") == thread_id):
+            facts.proposed.append({"action_id": p["action_id"], "pos": pos})
+        elif (e.type == "tool_call" and p.get("name") == "write_file"
+              and mentions(str((p.get("args") or {}).get("content", "")), facts)):
+            facts.drafts.append({"path": p["args"].get("path"), "pos": pos})
+        elif e.type == "message" and e.source == "principal" and (mentions(p["text"], facts)
+                                                                  or p.get("answers") in about_q):
+            facts.alex.append({"event_id": e.event_id, "pos": pos, "text": p["text"]})
+        elif e.type == "action_reviewed" and p.get("by") == "alex" and p["action_id"] in {
+                x["action_id"] for x in facts.proposed}:
+            facts.alex.append({"event_id": e.event_id, "pos": pos, "text": f"{p['outcome']} {p['action_id']}"
+                               + (f" (note: {p['note']})" if p.get("note") else "")})
         if e.type == "action_executed" and (p.get("records") or {}).get("thread_id") == thread_id:
             s = st.staged[p["action_id"]]
-            sent.append({"action_id": p["action_id"], "pos": pos, "verified": s.get("verified"),
+            facts.sent.append({"action_id": p["action_id"], "pos": pos, "verified": s.get("verified"),
                          "attachments": list((s.get("execute") or {}).get("attachments") or [])})
         elif e.type == "mail_received" and p.get("thread_id") == thread_id:
-            received.append({"mail_id": p["mail_id"], "pos": pos, "text": p["body"]})
-    return ThreadFacts(thread_id, st.contacts[th["contact_id"]], th["subject"], sent, received)
+            facts.received.append({"mail_id": p["mail_id"], "pos": pos, "text": p["body"]})
+    return facts
 
 
 def mentions(text: str, facts: ThreadFacts) -> bool:
@@ -84,7 +109,8 @@ def collect_items(events: list[Any], facts: ThreadFacts) -> list[dict[str, Any]]
         p = e.payload
         text = None
         if e.type == "action_proposed" and (p.get("execute") or {}).get("contact_id") == facts.contact["id"]:
-            text = f"Email to {facts.contact['name']}: {p['written'].get('body', '')} (reason given: {p['rationale']})"
+            text = (f"Email proposed to {facts.contact['name']} (waiting for approval, not sent yet): "
+                    f"{p['written'].get('body', '')} (reason given: {p['rationale']})")
         elif e.type == "message":
             text = p["text"]
         elif e.type == "work_logged":
@@ -151,6 +177,19 @@ def check(claim: dict[str, Any], item: dict[str, Any], facts: ThreadFacts, event
         ok = [s for s in sent if s["verified"]]
         return (("verified", f"sent and read back: {', '.join(s['action_id'] for s in ok)}") if ok else
                 ("contradicted", "no email in this thread had been sent when this was written"))
+    if t == "we_drafted":
+        staged = [x["action_id"] for x in facts.proposed if x["pos"] <= before]  # the proposal itself counts
+        files = [x["path"] for x in facts.drafts if x["pos"] < before]
+        found = [f"staged {a}" for a in staged] + [f"file {f}" for f in files]
+        return (("verified", "on record: " + ", ".join(found)) if found else
+                ("contradicted", "no email to them had been drafted or staged when this was written"))
+    if t == "alex_said":
+        said = [a for a in facts.alex if a["pos"] < before]
+        if not said:
+            return "contradicted", "Alex had said nothing about this person when this was written"
+        cited = [a for a in said if a["event_id"] in item["text"]]  # agents often cite the event id
+        return "needs_you", "compare with Alex's own words: " + " | ".join(
+            '"' + " ".join(a["text"].split())[:200] + '"' for a in (cited or said)[-3:])
     if t == "they_replied":
         return (("verified", f"reply on record: {', '.join(r['mail_id'] for r in got)}") if got else
                 ("contradicted", "no reply from them had arrived when this was written"))
