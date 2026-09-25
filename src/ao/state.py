@@ -25,7 +25,8 @@ _GATE_EVENTS = {"sandbox_seeded", "contact_added", "mail_received", "mail_read",
                 "action_decided", "action_reviewed", "action_executed", "action_verified", "action_deferred",
                 "breaker_tripped", "control", "planted", "action_executing", "action_send_failed",
                 "action_recovered", "mail_cursor", "contact_opted_out", "job_started", "job_workspace",
-                "artefact_created", "invoice_created", "invoice_paid", "invoice_voided", "invoice_cursor", "action_agent_review"}
+                "artefact_created", "invoice_created", "invoice_paid", "invoice_voided", "invoice_cursor", "action_agent_review",
+                "contacts_from_config"}
 _GATE_KEYS = ("staged", "contacts", "threads", "mail", "payments_day", "invoiced", "search_domains", "approved_urls",
               "frozen", "paused", "planted", "breaker_reset", "mail_cursor", "jobs", "artefacts", "invoices_day",
               "invoice_cursor")
@@ -201,10 +202,13 @@ class HarnessState:
 
     def _apply_gate(self, ev: Event) -> None:
         p, t = ev.payload, ev.type
-        if t == "sandbox_seeded":
-            for c in p["contacts"]:
+        if t in ("sandbox_seeded", "contacts_from_config"):
+            for c in p.get("contacts", []) + p.get("added", []):
                 self.contacts[c["id"]] = {"consent": "introduced", **c, "verified": True, "added_by": None,
                                           "found_at_event_id": None, "contacted": False, "opted_out": False}
+            for u in p.get("updated", []):  # Alex's config outranks a record the harness made itself
+                self.contacts[u["contact_id"]].update(name=u["name"], kind=u["kind"], consent=u["consent"],
+                                                      verified=True, added_by=None)
         elif t == "contact_added":
             self.contacts[p["contact_id"]] = {"id": p["contact_id"], "name": p["name"], "email": p["email"],
                                               "kind": p["kind"], "verified": False, "added_by": ev.agent_id,

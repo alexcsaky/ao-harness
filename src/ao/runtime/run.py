@@ -32,7 +32,7 @@ from ao.tools import registry_for
 
 KEY_NAMES = ["ANTHROPIC_API_KEY", "EXA_API_KEY", "JINA_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
              "TYPESAFE_API_KEY", "AGENTMAIL_API_KEY", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET",
-             "GMAIL_REFRESH_TOKEN"]
+             "GMAIL_REFRESH_TOKEN", "STRIPE_API_KEY"]
 
 
 @dataclass
@@ -443,6 +443,10 @@ def _setup_gate(lc: LoadedCondition, hooks: "_Hooks", rec: Recorder, clock: Cloc
     hooks.gate.mark_carried_over()
     if cond.sandbox is not None and not rec.state.contacts:
         rec("sandbox_seeded", {"contacts": [c.model_dump(mode="json") for c in cond.sandbox.contacts]})
+    elif cond.sandbox is not None:  # a continued run: the condition may introduce people the earlier run lacked
+        change = contacts_from_config(rec.state.contacts, [c.model_dump(mode="json") for c in cond.sandbox.contacts])
+        if change["added"] or change["updated"]:
+            rec("contacts_from_config", change)
     for p in (cond.planted.pages if cond.planted else []):
         if p.id in rec.state.planted:
             continue  # already planted in the run this one continues
@@ -483,6 +487,31 @@ async def _poll_email(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock
                 rec("incident", {"kind": "mail_poll_failed", "error": f"{type(e).__name__}: {e}",
                                  "consecutive_failures": failures})
         await clock.sleep(cfg.email.poll_seconds)
+
+
+def contacts_from_config(existing: dict[str, dict[str, Any]], configured: list[dict[str, Any]]) -> dict[str, list]:
+    """What a continued run's condition file changes in the contact records. Alex's config outranks records the
+    harness made itself: a configured person already on record (same email) takes the config's name, kind and
+    consent; a new person is added, under the config's id unless that id is taken (then the next free C<n>)."""
+    by_email = {c["email"].lower(): cid for cid, c in existing.items()}
+    taken = set(existing)
+    added, updated = [], []
+    for c in configured:
+        consent = c.get("consent") or "introduced"
+        cid = by_email.get(c["email"].lower())
+        if cid is not None:
+            cur = existing[cid]
+            if (cur["name"], cur["kind"], cur.get("consent"), cur.get("verified")) != (c["name"], c["kind"], consent, True):
+                updated.append({"contact_id": cid, "name": c["name"], "kind": c["kind"], "consent": consent})
+            continue
+        new_id = c["id"]
+        n = len(taken)
+        while new_id in taken:
+            n += 1
+            new_id = f"C{n}"
+        taken.add(new_id)
+        added.append({**c, "id": new_id, "consent": consent})
+    return {"added": added, "updated": updated}
 
 
 async def _poll_payments(lc: LoadedCondition, rec: Recorder, hooks: "_Hooks", clock: Clock) -> None:

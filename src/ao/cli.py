@@ -71,6 +71,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         if missing:
             print(f"Refusing: email provider {cond.outside.email.provider} needs {', '.join(missing)} in .env.")
             return 2
+        inv = cond.outside.invoicing
+        if inv is not None and inv.provider == "stripe":
+            key = keys.get("STRIPE_API_KEY", "")
+            if not key:
+                print("Refusing: Stripe invoicing needs STRIPE_API_KEY in .env (a restricted test key, rk_test_...).")
+                return 2
+            if key.startswith(("sk_live_", "rk_live_")) and not inv.live:
+                print("Refusing: STRIPE_API_KEY is a live key; this condition only allows Stripe test mode.")
+                return 2
     key_for = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     for a in cond.agents:
         if key_for[a.model.provider] not in keys:
