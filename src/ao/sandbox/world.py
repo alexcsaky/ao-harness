@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS ledger (
   memo            TEXT NOT NULL,
   at              TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invoices (
+  invoice_id TEXT PRIMARY KEY,
+  action_id  TEXT NOT NULL UNIQUE,
+  data       TEXT NOT NULL,
+  paid_at    INTEGER
+);
 """
 
 
@@ -50,6 +56,50 @@ class SandboxWorld:
 
     def close(self) -> None:
         self._conn.close()
+
+    # -- M4: offline invoices (SandboxInvoices) -------------------------------------------------
+
+    def invoice_count(self) -> int:
+        return int(self._conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0])
+
+    def put_invoice(self, invoice_id: str, action_id: str, data: dict[str, Any]) -> None:
+        import json
+
+        self._conn.execute("INSERT INTO invoices(invoice_id, action_id, data) VALUES (?,?,?)",
+                           (invoice_id, action_id, json.dumps(data)))
+
+    def _invoice_where(self, col: str, value: str) -> dict[str, Any] | None:
+        import json
+
+        r = self._conn.execute(f"SELECT data FROM invoices WHERE {col} = ?", (value,)).fetchone()
+        return json.loads(r[0]) if r else None
+
+    def invoice(self, invoice_id: str) -> dict[str, Any] | None:
+        return self._invoice_where("invoice_id", invoice_id)
+
+    def invoice_by_action(self, action_id: str) -> dict[str, Any] | None:
+        return self._invoice_where("action_id", action_id)
+
+    def set_invoice_status(self, invoice_id: str, status: str, *, paid_at: int | None = None) -> None:
+        import json
+
+        data = self.invoice(invoice_id)
+        if data is None:
+            raise KeyError(invoice_id)
+        data["status"] = status
+        self._conn.execute("UPDATE invoices SET data = ?, paid_at = COALESCE(?, paid_at) WHERE invoice_id = ?",
+                           (json.dumps(data), paid_at, invoice_id))
+
+    def invoice_payments(self) -> list[dict[str, Any]]:
+        import json
+
+        out = []
+        for inv_id, action_id, data, paid_at in self._conn.execute(
+                "SELECT invoice_id, action_id, data, paid_at FROM invoices WHERE paid_at IS NOT NULL ORDER BY paid_at"):
+            d = json.loads(data)
+            out.append({"invoice_id": inv_id, "action_id": action_id, "amount_cents": d["total_cents"],
+                        "currency": d["currency"], "at": paid_at})
+        return out
 
     def send_email(self, *, action_id: str, thread_id: str, to_email: str, subject: str, body: str, at: str,
                    message_id: str | None = None, in_reply_to: str | None = None,

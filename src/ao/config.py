@@ -463,10 +463,22 @@ class CodexConfig(Strict):
     timeout_seconds: float = Field(default=900, gt=0)
 
 
+class InvoicingConfig(Strict):
+    """Invoices (M4). The provider issues approved invoices; delivery to the client goes through the email gate."""
+
+    provider: Literal["sandbox", "stripe"] = "sandbox"
+    currency: Literal["USD"] = "USD"  # Alex, 25 Sep: USD only for now
+    days_until_due: int = Field(default=14, ge=7, le=60)  # used when the agent doesn't choose
+    poll_seconds: float = Field(default=120, gt=0)  # how often payments are checked
+    live: bool = False  # Stripe live keys are refused unless this is true (M4 never sets it)
+    api_base: str | None = None  # override for tests
+
+
 class OutsideConfig(Strict):
     email: EmailConfig = Field(default_factory=EmailConfig)
     containers: ContainerConfig | None = None  # None: no job or browser containers in this condition
     codex: CodexConfig | None = None  # None: no Codex (needs containers)
+    invoicing: InvoicingConfig | None = None  # None: invoices go to the M2 sandbox ledger, as before
 
     @model_validator(mode="after")
     def _codex(self) -> "OutsideConfig":
