@@ -15,3 +15,5 @@ dist/
 
 # Local variants of conditions (may hold personal data; never committed)
 config/conditions/local/
+reports/
+exports/
