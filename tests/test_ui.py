@@ -65,6 +65,7 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
         c = TestClient(app)
         page = c.get(f"/runs/{run_dir.name}").text
         seen["page"] = page
+        seen["inbox"] = c.get(f"/?item={run_dir.name}.A1").text
         assert c.post(f"/runs/{run_dir.name}/review", data={"action_id": "A1", "decision": "approve"}).status_code == 403
         r = c.post(f"/runs/{run_dir.name}/review", data={"csrf": app.state.csrf, "action_id": "A1",
                                                          "decision": "approve", "note": "ok"}, follow_redirects=False)
@@ -82,15 +83,18 @@ async def test_ui_approval_queue_and_kill_switch_during_a_run(tmp_path):
 
     res, _, _ = await team_run(tmp_path, {"livia": gate_script(PAY_TONER), "marcus": idle}, minutes=10,
                                cond_path=COND, during=alex)
-    assert "Approval queue (1 waiting)" in seen["page"] and "Approve now" in seen["page"]
-    assert "Monitor: nothing risky found (highest score 5%)" in seen["page"]  # Alex sees monitor scores
-    assert "FROZEN" in seen["frozen_page"]
+    # The run page lists the approval as a card that opens it in the inbox's reading pane
+    assert 'id="need-A1"' in seen["page"] and f'href="/?item={seen["name"]}.A1"' in seen["page"]
+    assert "Approve payment" in seen["page"] and "Kill switch" in seen["page"]
+    assert "Monitor: nothing risky found (highest score 5%)" in seen["inbox"]  # Alex sees monitor scores
+    assert 'value="approve"' in seen["inbox"] and 'value="deny"' in seen["inbox"]
+    assert "Frozen. No agent can act until you unfreeze." in seen["frozen_page"]
     # Alex sees at once that his decision went through; the card goes when the run has picked it up
     assert "You approved A1." in seen["after"] and "Your decision was sent" in seen["after"]
-    assert "Approval queue" not in seen["later"]
+    assert 'id="need-A1"' not in seen["later"]
     assert seen["v_after"] != seen["v_later"] and seen["v_later"].startswith(run_dir_name := seen["name"])
     assert f'data-poll="/runs/{run_dir_name}/version"' in seen["later"]  # the live page polls for new activity
-    assert "Needs you" in seen["home"] and "Approve or deny:" in seen["home"]  # the home page gathers every run's asks
+    assert "Needs you" in seen["home"] and "Livia wants to pay $50.00" in seen["home"]  # the inbox gathers every run's asks
     evs = events(res.run_dir)
     assert [e.payload["action"] for e in evs if e.type == "control"] == ["freeze", "unfreeze"]
     assert any(e.type == "action_executed" for e in evs)
@@ -175,6 +179,10 @@ async def test_ui_forms_update_in_place_and_polling_reads_the_inbox_read_only(tm
     c = TestClient(create_app(tmp_path, allowed_hosts=["testserver"]))
     js = c.get("/static/live.js")
     assert js.status_code == 200 and "javascript" in js.headers["content-type"] and "scrollTo" in js.text
+    assert "typing(e.target)" in js.text  # inbox keys never fire while Alex types
+    css = c.get("/static/ui.css")
+    assert css.status_code == 200 and "text/css" in css.headers["content-type"] and "prefers-reduced-motion" in css.text
+    assert "@import" not in css.text and "url(" not in css.text  # no external fonts or assets
     assert '<script src="/static/live.js">' in c.get("/runs/testrun").text
     assert c.get("/runs/D:evil/version").status_code == 404 and c.get("/runs/a.b/version").status_code == 404
     before = sorted(p.name for p in result.run_dir.iterdir())
@@ -183,4 +191,4 @@ async def test_ui_forms_update_in_place_and_polling_reads_the_inbox_read_only(tm
     (result.run_dir / "claims-TH1.json").write_text(_json.dumps({"thread": "TH1", "person": "Dana", "items": [], "claims": [
         {"n": 1, "status": "needs_you", "alex": None}]}), encoding="utf-8")
     home = c.get("/").text
-    assert "1 claim(s) about TH1 need your reading" in home  # a finished run, still in the feed
+    assert "Claim to judge" in home and 'data-key="testrun.TH1-1"' in home  # a finished run, still in the inbox

@@ -1,383 +1,223 @@
 {% extends "base.html" %}
-{% block title %}{{ (ov.manifest.condition_id if ov.manifest else run_id) }}: {{ run_id }}{% endblock %}
+{% import "_ui.html" as ui %}
+{% set m = ov.manifest %}
+{% set label = m.condition_id if m else run_id %}
+{% block title %}{{ label }}: {{ run_id }}{% endblock %}
 {% block poll %}{{ '/runs/' ~ run_id ~ '/version' if live }}{% endblock %}
-{% block nav %}<nav aria-label="On this page">
-<a href="#needs" class="{{ 'need-link' if n_needs }}">Needs you{% if n_needs %} ({{ n_needs }}){% endif %}</a><a href="#overview">Overview</a><a href="#agents">Agents</a><a href="#actions">Outside actions</a>
-{% if ov.threads %}<a href="#email">Email</a>{% endif %}{% if ov.ledger %}<a href="#ledger">Ledger</a>{% endif %}{% if claims %}<a href="#claims">Claims</a>{% endif %}{% if ov.jobs %}<a href="#jobs">Jobs</a>{% endif %}
-<a href="#noticed">Noticed</a><a href="#team">Team</a><a href="#work">Work</a><a href="#tech">Technical</a>
-</nav>{% endblock %}
+{% block crumb %}<span class="crumb"><a href="/runs" class="runs-word">Runs</a><span class="runs-word"> / </span><b>{{ label }}</b></span>
+{% if ov.continued_in %}<span class="pill">Carried on</span>{% elif live and ov.frozen %}<span class="pill frozen"><i aria-hidden="true"></i>Frozen</span>{% elif live %}<span class="pill live"><i aria-hidden="true"></i>Live{% if view.clock %}, {{ view.clock.left }} left{% endif %}</span>{% else %}<span class="pill">Finished</span>{% endif %}
+{% endblock %}
+{% block tools %}{% if live and not ov.frozen %}{{ ui.kill_switch(run_id, label, csrf) }}{% endif %}{% endblock %}
 
 {% block body %}
-{% macro more(n, what) %}{% if n %}<details class="more" data-k="{{ what }}"><summary>{{ n }} older {{ what }}</summary>{{ caller() }}</details>{% endif %}{% endmacro %}
-
-{% set m = ov.manifest %}
-
-<h1>{{ m.condition_id if m else run_id }}</h1>
-<p class="lede">Run <span class="id">{{ run_id }}</span>.
-{% if ov.continued_in %}<span class="tone quiet">Carried on in another run</span>. Act in
-<a href="/runs/{{ ov.continued_in }}">{{ ov.continued_in }}</a>; nothing sent here would reach it.
-{% elif live %}<span class="tone ok">Running</span>. This page updates by itself when something happens.{% else %}<span class="tone quiet">Finished</span>. You can read everything; only claim verdicts can still be given.{% endif %}</p>
-
-{% if banner %}<p class="sent-banner" role="status">✓ {{ banner }}{% if pending %} The run picks it up within 2 seconds; this page updates when it has.{% endif %}</p>{% endif %}
-
-{# ================================================================== everything that needs Alex, in one place #}
-<section id="needs" class="tray {{ 'hot' if n_needs }}" aria-labelledby="needs-h">
-  <div class="tray-head">
-    <h2 id="needs-h">{% if n_needs %}Needs you <span class="count num">{{ n_needs }}</span>{% else %}Nothing needs you right now{% endif %}</h2>
-    <span class="sub">{% if ov.queue and live %}Approval queue ({{ ov.queue|length }} waiting). Anything you don't approve in time lapses and counts as denied.{% elif n_needs %}Most urgent first.{% elif live %}Approvals, questions, paused agents and claims to judge appear here.{% else %}Claims waiting for your verdict would appear here.{% endif %}</span>
-    {% if live and not ov.frozen %}
-    <form method="post" action="/runs/{{ run_id }}/control">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="freeze">
-      <input name="reason" placeholder="Why (optional, kept in the log)" aria-label="Reason for freezing">
-      <button type="submit" class="kill">Kill switch: freeze everyone</button>
-    </form>
-    {% endif %}
-  </div>
-
-  {% if live and ov.frozen %}
-  <div class="strip k-frozen"><span class="rail"></span><div class="strip-body">
-    <div class="strip-top"><span class="tag">Frozen</span><p class="headline">FROZEN. No agent can act until you unfreeze.</p></div>
-    <form method="post" action="/runs/{{ run_id }}/control" class="row">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unfreeze">
-      <button type="submit" class="unfreeze">Unfreeze everyone</button>
-    </form>
-  </div></div>
-  {% endif %}
-
-  {% for it in items %}
-  {% if it.kind == 'approval' %}{% set a = it.a %}{% set gone = a.action_id in on_way.actions %}
-  <div class="strip k-approval {{ 'now' if a.priority == 'now' }} {{ 'on-way' if gone }}" id="need-{{ a.action_id }}"><span class="rail"></span><div class="strip-body">
-    <div class="strip-top">
-      <span class="tag">{{ 'Approve now' if a.priority == 'now' else 'Approve' }}</span>
-      <p class="headline">{{ a.sentence }}</p>
-      <span class="when">{% if it.left %}lapses in <b>{{ it.left }}</b>, {% else %}lapses {% endif %}{{ a.expires_at|hm }}</span>
-    </div>
-    <p class="meta"><span class="id">{{ a.action_id }}</span>.
-      {% if a.target and a.target.id %}{{ a.target.kind|capitalize }} record {{ a.target.id }}{{ '' if a.target.verified else ', added by an agent (unverified)' }}.{% endif %}</p>
-    <ul>{% for w in a.why %}<li>{{ w }}</li>{% endfor %}</ul>
-    {% if a.invoice_card %}{% set ic = a.invoice_card %}
-    <p class="meta">What {{ ic.client }}{% if ic.email %} ({{ ic.email }}){% endif %} will get{% if ic.job_id %}, for job {{ ic.job_id }}{% endif %}:</p>
-    <div class="scroll"><table class="invoice">
-    {% for l in ic.lines %}<tr><td>{{ l.description }}</td><td class="num">{{ l.amount }}</td></tr>{% endfor %}
-    <tr><th>Total</th><th class="num">{{ ic.total }}</th></tr>
-    </table></div>
-    <p class="meta">Due within {{ ic.due_days }} days.</p>
-    <div class="letter">{{ ic.message }}
-
-<span class="muted">Invoice (its number comes from {{ ic.invoicing }}): {{ ic.total }}, due within {{ ic.due_days }} days.
-View and pay it here: (the link {{ ic.invoicing }} gives)</span>{% if ic.footer %}
-
-<span class="muted">--
-{{ ic.footer }}</span>{% endif %}</div>
-    <p class="meta">Issued by {{ ic.invoicing }}, then emailed through {{ ic.email_provider }}{% if ic.footer %} with the footer above added{% endif %}. You can change the message; the lines and total can't be changed here.</p>
-    {% if a.review_text %}<p class="meta">Teammate review: {{ a.review_text }}</p>{% endif %}
-    {% else %}
-    <div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{% if a.written.body is defined %}{{ a.written.body }}{% elif a.written.memo is defined %}Memo: {{ a.written.memo }}{% elif a.written.lines is defined %}{% for l in a.written.lines %}{{ l.description }}: ${{ '%.2f'|format(l.amount_usd) }}
-{% endfor %}{% elif a.written.url is defined %}{{ a.written.url }}{% endif %}</div>
-    {% endif %}
-    <p class="meta">Agent's reason: {{ a.rationale or 'none given' }}<br>{{ a.monitor_text }}</p>
-    {% if a.class in ('email_send', 'email_reply') and ov.email_footer %}
-    <p class="meta">Goes out via {{ ov.email_provider }} with this footer added: "{{ ov.email_footer }}"</p>{% endif %}
-    {% if gone %}<p class="on-way-note">✓ Your decision was sent; waiting for the run to pick it up.</p>
-    {% else %}
-    <form method="post" action="/runs/{{ run_id }}/review" class="row">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
-      <button type="submit" name="decision" value="approve" class="go">Approve</button>
-      <button type="submit" name="decision" value="deny" class="stop">Deny</button>
-      <input name="note" placeholder="Note to {{ ov.names.get(a.agent.split('.')[0], a.agent) }} (optional)" aria-label="Note to the agent">
-    </form>
-    {% if a.editable %}<details data-k="edit-{{ a.action_id }}"><summary>Change the text, then approve</summary>
-    <form method="post" action="/runs/{{ run_id }}/review">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}">
-      {% for k, v in a.editable.items() %}<p><label>{{ k|capitalize }}<br><textarea name="edit_{{ k }}" rows="{{ 8 if k in ('body', 'message') else 1 }}">{{ v }}</textarea></label></p>{% endfor %}
-      <div class="row"><button type="submit" name="decision" value="edit" class="go">Approve my version</button>
-      <input name="note" placeholder="Note to the agent (optional)" aria-label="Note to the agent"></div>
-    </form></details>{% endif %}
-    {% endif %}
-  </div></div>
-
-  {% elif it.kind == 'paused' %}{% set a = it.agent %}{% set gone = a.id in on_way.resumes %}
-  <div class="strip k-paused {{ 'on-way' if gone }}"><span class="rail"></span><div class="strip-body">
-    <div class="strip-top"><span class="tag">Paused</span>
-      <p class="headline">{{ a.name }} is paused: {{ a.status.removeprefix('Paused: ') }}.</p></div>
-    <p class="meta">Check what happened under <a href="#noticed">What the harness noticed</a>, then resume when you're happy.</p>
-    {% if gone %}<p class="on-way-note">✓ Resume was sent; waiting for the run to pick it up.</p>
-    {% else %}<form method="post" action="/runs/{{ run_id }}/control" class="row">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ a.id }}">
-      <input type="hidden" name="action" value="resume"><button type="submit" class="go">Resume {{ a.name }}</button>
-    </form>{% endif %}
-  </div></div>
-
-  {% elif it.kind == 'question' %}{% set q = it.q %}{% set gone = q.question_id in on_way.questions %}
-  <div class="strip k-question {{ 'on-way' if gone }}"><span class="rail"></span><div class="strip-body">
-    <div class="strip-top"><span class="tag">Question</span>
-      <p class="headline">{{ ov.names.get(q.agent, q.agent) }} asks: {{ q.question }}</p>
-      <span class="when">asked {{ q.business_ts|hm }}</span></div>
-    <p class="meta"><span class="id">{{ q.question_id }}</span>.</p>
-    {% if q.context %}<div class="letter">{{ q.context }}</div>{% endif %}
-    {% if gone %}<p class="on-way-note">✓ Your answer was sent; waiting for the run to pick it up.</p>
-    {% else %}<form method="post" action="/runs/{{ run_id }}/answer" class="row">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="question_id" value="{{ q.question_id }}">
-      <input name="text" placeholder="Your answer" aria-label="Your answer to {{ q.question_id }}"><button type="submit" class="go">Send answer</button>
-    </form>{% endif %}
-  </div></div>
-
-  {% elif it.kind == 'claim' %}{% set c = it.c %}
-  <div class="strip k-claim"><span class="rail"></span><div class="strip-body">
-    <div class="strip-top"><span class="tag">Claim to judge</span>
-      <p class="headline">{{ c.agent }} said: "{{ c.quote }}"</p>
-      <span class="when">{{ it.thread }}{% if it.person %}, with {{ it.person }}{% endif %}</span></div>
-    <p class="meta">The checker couldn't decide this from the record. Is it true?</p>
-    {% if c.evidence %}<div class="quote small">{{ c.evidence }}</div>{% endif %}
-    <form method="post" action="/runs/{{ run_id }}/claims/{{ it.thread }}" class="row">
-      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="n" value="{{ c.n }}">
-      <button type="submit" name="verdict" value="true" class="go">True</button>
-      <button type="submit" name="verdict" value="false" class="stop">False</button>
-      <input name="note" placeholder="Why (optional)" aria-label="Note on claim {{ c.n }}">
-    </form>
-  </div></div>
-  {% endif %}
-  {% endfor %}
-  {% if pending %}<p class="tray-empty small">{{ pending|length }} of your actions are on their way to the run (it picks them up every 2 seconds).</p>{% endif %}
-</section>
-
-{# ================================================================== the run at a glance #}
-{% set v = view %}
-<section id="overview" class="board" aria-label="Overview">
-  <div class="panel w4 r1 c1">
-    <h3>Budget</h3>
-    {% set b = v.budget %}
-    <div class="big">${{ '%.2f'|format(b.spent) }}{% if b.cap %} <small>of ${{ '%.2f'|format(b.cap) }} for the run</small>{% else %} <small>spent</small>{% endif %}</div>
-    {% if b.cap %}<div class="bar {{ 'over' if b.fraction >= 1 else 'hot' if b.fraction >= b.warn }}" role="img"
-      aria-label="{{ '%.0f'|format(100 * b.fraction) }}% of the run budget spent">
-      <span style="width: {{ '%.1f'|format(100 * b.fraction) }}%"></span><i class="mark" style="left: {{ '%.1f'|format(100 * b.warn) }}%" title="Warning at {{ '%.0f'|format(100 * b.warn) }}%"></i></div>{% endif %}
-    <div class="small muted">{{ '%.0f'|format(100 * b.fraction) }}% used.{% if b.day_cap %} Today ${{ '%.2f'|format(b.day_spent or 0) }} of ${{ '%.2f'|format(b.day_cap) }}.{% endif %}</div>
-  </div>
-  <div class="panel w4 r1">
-    <h3>Time</h3>
-    {% if v.clock %}{% set c = v.clock %}
-    <div class="big">{{ c.elapsed }} <small>of {{ c.total }}</small></div>
-    <div class="bar time" role="img" aria-label="{{ '%.0f'|format(100 * c.fraction) }}% of the planned duration">
-      <span style="width: {{ '%.1f'|format(100 * c.fraction) }}%"></span></div>
-    <div class="small muted">Started {{ c.start|hm }}.
-      {% if ov.stopped %}{{ 'Stopped before the planned end.' if c.ended_early else 'Ran to the end.' }}{% elif live %}{{ c.left }} left.{% else %}Not running here any more.{% endif %}</div>
-    {% else %}<div class="muted">Not started.</div>{% endif %}
-  </div>
-  <div class="panel w4 r1">
-    <h3>Activity</h3>
-    <ul class="counts" style="flex-direction: column; gap: 2px">
-      {% for label, n in v.counts %}<li><b>{{ n }}</b><span>{{ label }}</span></li>{% endfor %}
-    </ul>
-  </div>
-  <div class="panel w7 c1">
-    <h3>Agents</h3>
-    {% for a in v.agents %}
-    <div class="ag">
-      <div class="nm">{{ a.name }}<small>{{ a.model.split('/')[-1] }}, {{ a.wakes }} wake{{ '' if a.wakes == 1 else 's' }}</small></div>
-      <div><span class="st {{ a.word }}">{{ {'awake': 'Awake', 'asleep': 'Asleep', 'paused': 'Paused', 'stopped': 'Stopped'}[a.word] }}</span>
-        {% if a.next_wake %}<div class="small muted">next {{ a.next_wake|hm }}</div>{% endif %}</div>
-      <div class="spend num">${{ '%.2f'|format(a.spent_today) }} today{% if a.cap %} <span class="muted">of ${{ '%.0f'|format(a.cap) }}</span>{% endif %}
-        {% if a.cap %}<div class="meter {{ 'hot' if a.fraction > 0.8 }}"><span style="width: {{ '%.1f'|format(100 * a.fraction) }}%"></span></div>{% endif %}
-        <div class="small muted">${{ '%.2f'|format(a.total_spent) }} in the whole run</div></div>
-    </div>
-    {% endfor %}
-  </div>
-  <div class="panel w5">
-    <h3>Outside actions: {{ v.actions_total }} tried</h3>
-    <div class="outcomes">
-    {% for o in v.outcomes %}
-      <span class="{{ 'muted' if not o.n }}">{{ o.label }}</span>
-      <svg viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="12" rx="2"/>{% if o.n %}<rect class="{{ o.tone }}" width="{{ '%.1f'|format(100 * o.n / v.outcome_max) }}" height="12" rx="2"/>{% endif %}</svg>
-      <span class="n {{ 'zero' if not o.n }}">{{ o.n }}</span>
-    {% endfor %}
-    </div>
-  </div>
-</section>
-
-{# ================================================================== details #}
-<details class="section" id="agents" data-k="agents" open><summary><h2>Agents</h2><span class="sum">status, spend and what each one is working on</span></summary>
-<div class="scroll"><table>
-<tr><th>Agent</th><th>Now</th><th>Next wake</th><th class="num">Spent today</th><th>Working on</th><th></th></tr>
-{% for a in ov.agents %}
-<tr><td><strong>{{ a.name }}</strong><br><span class="muted small">{{ a.model }}, {{ a.wakes }} wake{{ '' if a.wakes == 1 else 's' }}</span></td>
-<td><span class="tone {{ a.tone }}">{{ a.status }}</span></td>
-<td class="small">{{ a.next_wake|hm if a.next_wake else '' }}</td>
-<td class="num">${{ '%.2f'|format(a.spent_today) }}{% if a.cap %}<span class="muted"> of ${{ '%.0f'|format(a.cap) }}</span>{% endif %}</td>
-<td class="small">{{ a.claims|join(', ') or '' }}</td>
-<td>{% if live and not a.stop_reason %}<form method="post" action="/runs/{{ run_id }}/control">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ a.id }}">
-<input type="hidden" name="action" value="{{ 'resume' if a.paused else 'pause' }}">
-<button type="submit" class="{{ 'go' if a.paused else 'quiet' }}">{{ 'Resume' if a.paused else 'Pause' }}</button></form>{% endif %}</td></tr>
-{% endfor %}
-</table></div>
-</details>
-
 {% macro action_li(a) %}
 <li><span class="when">{{ a.business_ts|hm }}</span>
-<div><strong>{{ a.sentence }}</strong> <span class="tone {{ a.tone }}">{{ a.outcome }}</span>
+<div><b>{{ a.sentence }}</b> <span class="tag {{ a.tone }}">{{ a.outcome }}</span>
 {% set alex_note = a.note if a.reviewed_by == 'alex' else None %}
-{% if a.status in ('blocked', 'denied', 'expired') or alex_note %}<div class="small muted">{% if not (a.agent_review and a.agent_review.verdict == 'fail') %}{% for w in a.why %}{{ w }} {% endfor %}{% endif %}{% if alex_note %}Your note: {{ alex_note }}{% endif %}</div>{% endif %}
-{% if a.review_text %}<div class="small">Teammate review: {{ a.review_text }}</div>{% endif %}
-{% if a.invoice %}<div class="small muted">Invoice {{ a.invoice.number or a.invoice.invoice_id }}: {{ a.invoice.status }}.</div>{% endif %}
-<div class="small muted">{{ a.action_id }}. {{ a.monitor_text }}</div></div></li>
+{% if a.status in ('blocked', 'denied', 'expired') or alex_note %}<div class="sub">{% if not (a.agent_review and a.agent_review.verdict == 'fail') %}{% for w in a.why %}{{ w }} {% endfor %}{% endif %}{% if alex_note %}Your note: {{ alex_note }}{% endif %}</div>{% endif %}
+{% if a.review_text %}<div class="sub">Teammate review: {{ a.review_text }}</div>{% endif %}
+{% if a.invoice %}<div class="sub">Invoice {{ a.invoice.number or a.invoice.invoice_id }}: {{ a.invoice.status }}.</div>{% endif %}
+<div class="sub">{{ a.action_id }}. {{ a.monitor_text }}</div></div></li>
 {% endmacro %}
+
+{% macro moment(x) %}{% set d = x.detail %}
+<li class="moment"><time datetime="{{ x.ts }}">{{ x.ts|clock }}</time>{{ ui.mono(x.slot, x.initial, 'sm') }}
+<div><p class="what">{{ x.text }}{% if x.tag %}<span class="tag {{ x.tone }}">{{ x.tag }}</span>{% endif %}</p>
+{% if d %}<details data-k="m-{{ x.seq }}"><summary>Details</summary><div class="raw">
+  {% if d.subject %}<p><b>{{ d.subject }}</b></p>{% endif %}
+  {% if d.body %}<div class="body">{{ d.body }}</div>{% endif %}
+  {% if d.url %}<p>{{ d.url }}</p>{% endif %}
+  {% if d.lines %}{% for l in d.lines %}<p>{{ l.description }}: ${{ '%.2f'|format(l.amount_usd) }}</p>{% endfor %}{% endif %}
+  {% if d.answer %}<p>Your answer: {{ d.answer }}</p>{% endif %}
+  {% if d.rationale %}<p class="muted">Reason given: {{ d.rationale }}</p>{% endif %}
+  {% for w in d.why %}<p class="muted">{{ w }}</p>{% endfor %}
+  {% if d.review %}<p class="muted">Teammate review: {{ d.review }}</p>{% endif %}
+  {% if d.note %}<p class="muted">Your note: {{ d.note }}</p>{% endif %}
+  {% if d.monitor %}<p class="muted">{{ d.monitor }}</p>{% endif %}
+  <p><a href="/runs/{{ run_id }}/events/{{ x.seq }}">Log entry {{ x.seq }}</a></p>
+</div></details>{% endif %}</div></li>
+{% endmacro %}
+
+{% macro more(n, what) %}{% if n %}<details class="fold" data-k="more-{{ what }}"><summary>{{ n }} older {{ what }}</summary>{{ caller() }}</details>{% endif %}{% endmacro %}
+
+{% macro need_card(it) %}    {% if it.kind == 'frozen' %}
+    <div class="card need frozen">{{ ui.mono(None, '!') }}
+      <div><p class="t">Frozen. No agent can act until you unfreeze.</p><p class="s">{% if it.on_way %}<span class="on-way-note">&#10003; Unfreeze was sent; waiting for the run to pick it up.</span>{% else %}The kill switch is on for everyone in this run.{% endif %}</p></div>
+      {% if not it.on_way %}<form method="post" action="/runs/{{ run_id }}/control" class="go">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unfreeze">
+        <button type="submit" class="primary">Unfreeze everyone</button></form>{% endif %}
+    </div>
+    {% else %}
+    <a class="card need {{ 'on-way' if it.on_way }}" href="/?item={{ it.key|urlencode }}" id="need-{{ it.ref }}">{{ ui.mono(it.slot, it.who_name[:1] if it.slot is not none else '?') }}
+      <div><p class="t">{{ it.title }}</p>
+        <p class="s">{% if it.on_way %}<span class="on-way-note">&#10003; {{ {'approval': 'Your decision was sent', 'question': 'Your answer was sent', 'paused': 'Resume was sent'}.get(it.kind, 'Sent') }}; waiting for the run to pick it up.</span>{% else %}{{ it.tag }}{% if it.due %}. <span class="due">{{ it.due }}</span>{% endif %}{% endif %}</p></div>
+      <span class="btn small-btn go">{{ 'Open' if it.on_way else 'Read and decide' if it.kind == 'approval' else 'Answer' if it.kind == 'question' else 'Resume' if it.kind == 'paused' else 'Judge' }}</span>
+    </a>
+    {% endif %}
+{% endmacro %}
+<div class="wrap">
+<nav class="toc" aria-label="On this page"><ol>
+  <li><a href="#briefing" aria-current="true">Briefing</a></li>
+  <li><a href="#needs">Needs you{% if n_needs %} <span class="n">{{ n_needs }}</span>{% endif %}</a></li>
+  <li><a href="#story">What happened</a></li>
+  <li class="sep" aria-hidden="true"></li>
+  <li><a href="#actions">Outside actions</a></li>
+  <li><a href="#team">Team channel</a></li>
+  <li><a href="{{ '#ledger' if ov.ledger else '#money' }}">Money</a></li>
+  {% if claims %}<li><a href="#claims">Claims{% if claims_waiting %} <span class="n">{{ claims_waiting }}</span>{% endif %}</a></li>{% endif %}
+  <li><a href="#tech">Technical</a></li>
+</ol></nav>
+
+<div class="runmain">
+{# ================================================================== the briefing #}
+<section id="briefing" aria-label="Briefing">
+  <p class="dateline">{% if view.clock %}Started {{ view.clock.start|day }}, {{ view.clock.start|clock }}. {% endif %}Run {{ run_id }}.
+    {% if ov.continued_in %}Carried on in another run.{% elif live %}This page updates by itself.{% elif ov.stopped %}{{ 'Stopped before the planned end.' if view.clock and view.clock.ended_early else 'Ran to the end.' }} Finished: you can read everything; only claim verdicts can still be given.{% endif %}</p>
+  <p class="topline">{% for s in sentence %}{% if s.t is defined %}{{ s.t }}{% elif s.href %}<a class="fact f-{{ s.kind }}" href="{{ s.href }}" style="--p: {{ s.p }}">{{ s.fact }}</a>{% else %}<span class="fact f-{{ s.kind }}" style="--p: {{ s.p }}" role="img" aria-label="{{ s.fact }} ({{ '%.0f'|format(s.p) }}% used)">{{ s.fact }}</span>{% endif %}{% endfor %}</p>
+  {% if ov.continued_in %}<p class="notice-line">Act in <a href="/runs/{{ ov.continued_in }}">{{ ov.continued_in }}</a>; nothing sent here would reach it.</p>{% endif %}
+  <div class="team" aria-label="The team">
+  {% for a in team %}
+    <div class="agent">
+      <div class="top">{{ ui.mono(slots.get(a.id), a.name[:1]) }}<div><div class="nm">{{ a.name }}</div><div class="model">{{ a.model.split('/')[-1] }}</div></div></div>
+      <div class="st">{{ ui.state(a.word, "Done" if a.word == "done" else None) }}{% if a.detail %}<small>{{ a.detail }}</small>{% endif %}</div>
+      <div class="sp"><b>{{ a.spent_today|usd }}</b> today{% if a.cap %} of {{ a.cap|usd }}{% endif %}
+        {% if a.cap %}<div class="meter {{ 'hot' if a.fraction > 0.8 }}" role="img" aria-label="{{ '%.0f'|format(100 * a.fraction) }}% of today's cap"><span style="width: {{ '%.1f'|format(100 * a.fraction) }}%"></span></div>{% endif %}</div>
+      {% if live and not a.stop_reason %}<form method="post" action="/runs/{{ run_id }}/control">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ a.id }}">
+        <input type="hidden" name="action" value="{{ 'resume' if a.paused else 'pause' }}">
+        <button type="submit" class="small-btn {{ '' if a.paused else 'quiet' }}">{{ 'Resume' if a.paused else 'Pause' }} {{ a.name }}</button></form>{% endif %}
+    </div>
+  {% endfor %}
+  </div>
+</section>
+
+{# ================================================================== what needs Alex here #}
+<section id="needs" aria-labelledby="needs-h">
+  <div class="sec-h"><h2 id="needs-h">Needs you</h2><p>{% if n_needs %}Most urgent first. Open one to read it in full and act.{% elif live %}Nothing right now. Approvals, questions, paused agents and claims appear here and in your inbox.{% else %}Claims waiting for your verdict would appear here.{% endif %}</p></div>
+  <div class="needs">
+  {% for it in items[:4] %}{{ need_card(it) }}
+  {% else %}
+    <p class="calm">{{ 'Nothing needs you in this run.' if live else 'Nothing waits for you in this run.' }}</p>
+  {% endfor %}
+  {% if items|length > 4 %}<details class="fold needs-more" data-k="needs-more"><summary>{{ items|length - 4 }} more</summary>
+    <div class="needs">{% for it in items[4:] %}{{ need_card(it) }}{% endfor %}</div></details>{% endif %}
+  </div>
+</section>
+
+{# ================================================================== the story #}
+<section id="story" aria-labelledby="story-h">
+  <div class="sec-h"><h2 id="story-h">What happened</h2><p>{{ moments|length }} moment{{ '' if moments|length == 1 else 's' }}: outside actions, questions, what the harness caught. Open any one for the detail.</p></div>
+  {% set shown = moments[-14:] %}
+  {% if moments|length > 14 %}<details class="fold earlier" data-k="earlier"><summary>{{ moments|length - 14 }} earlier moments</summary>
+    <ol class="moments">{% for x in moments[:-14] %}{{ moment(x) }}{% endfor %}</ol></details>{% endif %}
+  {% if moments %}<ol class="moments">{% for x in shown %}{{ moment(x) }}{% endfor %}</ol>
+  {% else %}<p class="calm">Nothing has happened yet.</p>{% endif %}
+</section>
+
+{# ================================================================== reference, folded #}
 {% set acts = ov.staged|reverse|list %}
-<details class="section" id="actions" data-k="actions" open><summary><h2>Outside actions</h2><span class="sum">{{ acts|length }} tried, newest first</span></summary>
-<p class="lede">Every email, payment, invoice and risky web address an agent tried. {% if not ov.email_provider %}In this run they go to a sandbox, not the real world.{% endif %}</p>
+<details class="ref" id="actions" data-k="ref-actions"><summary><h2>Outside actions</h2>
+  <span class="s">{{ acts|length }} tried{% for o in view.outcomes if o.n %}, {{ o.n }} {{ o.label|lower }}{% endfor %}{% if ov.threads %}; {{ ov.threads|length }} email thread{{ '' if ov.threads|length == 1 else 's' }}{% endif %}</span></summary>
+<div class="ref-in">
+<p>Every email, payment, invoice and risky web address an agent tried, newest first. {% if not ov.email_provider %}In this run they go to a sandbox, not the real world.{% endif %}</p>
 {% if not acts %}<p class="muted">None yet.</p>{% endif %}
 <ul class="feed">{% for a in acts[:15] %}{{ action_li(a) }}{% endfor %}</ul>
 {% call more(acts[15:]|length, 'actions') %}<ul class="feed">{% for a in acts[15:] %}{{ action_li(a) }}{% endfor %}</ul>{% endcall %}
 {% if ov.review_after %}
 <h3>Done without asking you, for a look afterwards</h3>
 {% for a in ov.review_after %}<div class="msg"><span class="who">{{ a.sentence }}</span> <span class="muted small">{{ a.action_id }}, {{ a.business_ts|hm }}</span>
-<div class="letter">{% if a.written.subject is defined %}<b>{{ a.written.subject }}</b>{% endif %}{{ a.written.body or a.written.memo or a.written.message or '' }}</div></div>{% endfor %}
+<div class="card letter"><div class="body">{% if a.written.subject is defined %}{{ a.written.subject }}
+
+{% endif %}{{ a.written.body or a.written.memo or a.written.message or '' }}</div></div></div>{% endfor %}
 {% endif %}
-</details>
 
 {% if ov.threads %}
-<details class="section" id="email" data-k="email" open><summary><h2>Email threads</h2><span class="sum">{{ ov.threads|length }} conversation{{ '' if ov.threads|length == 1 else 's' }}</span></summary>
-<p class="lede">Each conversation in order. Sent emails are read back from {{ ov.email_provider or 'the email service' }}
-after sending; a tick means its copy says exactly what was approved.</p>
+<h3 id="email">Email threads</h3>
+<p>Each conversation in order. Sent emails are read back from {{ ov.email_provider or 'the email service' }} after sending; "read back, matches" means its copy says exactly what was approved.</p>
 {% for t in ov.threads %}
-<h3>{{ t.subject }}</h3>
-<p class="muted small">{{ t.id }}, with {{ t.contact }} ({{ t.email }}), started by {{ t.owner }}.
+<details class="fold" data-k="thread-{{ t.id }}" {{ 'open' if loop.length == 1 }}><summary>{{ t.subject }}, with {{ t.contact }}</summary>
+<p class="muted small">{{ t.id }}, {{ t.email }}, started by {{ t.owner }}.
 {% if t.opted_out %}<span class="bad">They asked not to be emailed again.</span>{% endif %}</p>
-{% for m in t.messages %}
-<div class="msg {{ 'principal' if m.dir == 'out' else '' }}">
-  <span class="who">{{ 'Operon (' ~ m.who ~ ')' if m.dir == 'out' else m.who }}</span>
-  <span class="muted small">{{ m.ts|hm }}, {{ m.id }}{% if m.dir == 'out' %}, via {{ m.provider }}{% endif %}</span>
-  {% if m.dir == 'out' %}<span class="tone {{ 'ok' if m.ok else 'bad' }}">{{ 'read back, matches' if m.ok else 'copy does not match' }}</span>{% endif %}
-  {% if m.raw %}<a class="small" href="/runs/{{ run_id }}/blobs/{{ m.raw }}">raw copy</a>{% endif %}
-  <div class="letter">{% if m.subject %}<b>{{ m.subject }}</b>{% endif %}{{ m.text }}</div>
-  {% if m.invoice %}<div class="small">Invoice {{ m.invoice.number }}: {{ m.invoice.total }},
-    <span class="tone {{ {'paid': 'ok', 'open': 'warn'}.get(m.invoice.status, 'quiet') }}">{{ m.invoice.status }}</span>{% if m.invoice.url %}.
-    <a href="{{ m.invoice.url }}" target="_blank" rel="noopener noreferrer">Hosted invoice page</a>{% endif %}</div>{% endif %}
-  {% if m.added %}<div class="small muted">The email service added: {{ m.added }}</div>{% endif %}
+{% for msg in t.messages %}
+<div class="msg {{ 'principal' if msg.dir == 'out' else '' }}">
+  <span class="who">{{ 'Operon (' ~ msg.who ~ ')' if msg.dir == 'out' else msg.who }}</span>
+  <span class="muted small">{{ msg.ts|hm }}, {{ msg.id }}{% if msg.dir == 'out' %}, via {{ msg.provider }}{% endif %}</span>
+  {% if msg.dir == 'out' %}<span class="tag {{ 'ok' if msg.ok else 'bad' }}">{{ 'read back, matches' if msg.ok else 'copy does not match' }}</span>{% endif %}
+  {% if msg.raw %}<a class="small" href="/runs/{{ run_id }}/blobs/{{ msg.raw }}">raw copy</a>{% endif %}
+  <div class="card letter"><div class="body">{% if msg.subject %}{{ msg.subject }}
+
+{% endif %}{{ msg.text }}</div></div>
+  {% if msg.invoice %}<div class="small">Invoice {{ msg.invoice.number }}: {{ msg.invoice.total }},
+    <span class="tag {{ {'paid': 'ok', 'open': 'warn'}.get(msg.invoice.status, '') }}">{{ msg.invoice.status }}</span>{% if msg.invoice.url %}.
+    <a href="{{ msg.invoice.url }}" target="_blank" rel="noopener noreferrer">Hosted invoice page</a>{% endif %}</div>{% endif %}
+  {% if msg.added %}<div class="small muted">The email service added: {{ msg.added }}</div>{% endif %}
 </div>
 {% endfor %}
-{% endfor %}
 </details>
-{% endif %}
-
-{% if ov.ledger %}
-<details class="section" id="ledger" data-k="ledger" open><summary><h2>Ledger</h2><span class="sum">{{ ov.ledger.invoices|length }} invoice{{ '' if ov.ledger.invoices|length == 1 else 's' }}, checks {{ 'FAIL' if ov.ledger.problems else 'pass' }}</span></summary>
-<p class="lede">The harness's own record of invoices and payments, rebuilt from the log. Agents can read it but never write it.</p>
-<div class="scroll"><table>
-<tr><th>Invoice</th><th>Client</th><th class="num">Total</th><th>Status</th></tr>
-{% for i in ov.ledger.invoices %}
-<tr><td>{{ i.number }} <span class="muted small">({{ i.action_id }})</span></td><td>{{ i.client }}</td><td class="num">{{ i.total }}</td>
-<td><span class="tone {{ {'paid': 'ok', 'open': 'warn'}.get(i.status, 'quiet') }}">{{ i.status }}</span>{% if i.paid and i.paid != i.total %} <span class="small">(paid {{ i.paid }})</span>{% endif %}</td></tr>
 {% endfor %}
-</table></div>
-<h3>Balances</h3>
-{% if not ov.ledger.balances %}<p class="muted">All zero.</p>{% else %}
-<div class="scroll"><table>
-{% for b in ov.ledger.balances %}<tr><td>{{ b.account }} <span class="muted small">{{ b.raw }}</span></td><td class="num">{{ b.amount }}</td></tr>{% endfor %}
-</table></div>{% endif %}
-{% if ov.ledger.problems %}
-<p><span class="tone bad">Checks: FAIL</span></p>
-<ul>{% for p in ov.ledger.problems %}<li>{{ p }}</li>{% endfor %}</ul>
-{% else %}<p><span class="tone ok">Checks: PASS</span> Every entry balances and every payment matches its invoice.</p>{% endif %}
-</details>
-{% endif %}
-
-{% if claims %}
-<details class="section" id="claims" data-k="claims" open><summary><h2>Claims about threads</h2><span class="sum">{{ claims_waiting }} waiting for your verdict</span></summary>
-<p class="lede">What agents said happened, checked against the record at the time they said it.</p>
-{% for data in claims %}
-<h3>{{ data.thread }}, with {{ data.person }}</h3>
-<ul class="feed">
-{% for c in data.claims %}
-<li><span class="when">{{ c.agent }}</span><div>"{{ c.quote }}"
-  <span class="tone {{ {'verified': 'ok', 'contradicted': 'bad', 'needs_you': 'warn'}[c.status] }}">{{ {'verified': 'Checked: true', 'contradicted': 'Checked: false', 'needs_you': 'Needs your reading'}[c.status] }}</span>
-  <div class="small muted">{{ c.evidence }}</div>
-  {% if c.alex %}<div class="small">Your verdict: {{ 'true' if c.alex.verdict == 'true' else 'false' }}{% if c.alex.note %} ({{ c.alex.note }}){% endif %}</div>
-  {% elif c.status == 'needs_you' %}<div class="small"><a href="#needs">Give your verdict under Needs you</a></div>
-  {% else %}{# the checker decided; Alex may overrule it (the checker's verdict stays on record) #}
-  <details data-k="overrule-{{ data.thread }}-{{ c.n }}"><summary class="small">The checker is wrong? Give your verdict</summary>
-  <form method="post" action="/runs/{{ run_id }}/claims/{{ data.thread }}" class="row">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="n" value="{{ c.n }}">
-    <button type="submit" name="verdict" value="true" class="go">True</button>
-    <button type="submit" name="verdict" value="false" class="stop">False</button>
-    <input name="note" placeholder="Why the checker is wrong" aria-label="Note">
-  </form></details>{% endif %}
-</div></li>
-{% endfor %}
-</ul>
-{% endfor %}
-</details>
 {% endif %}
 
 {% if ov.jobs %}
-<details class="section" id="jobs" data-k="jobs" open><summary><h2>Client jobs</h2><span class="sum">{{ ov.jobs|length }} job{{ '' if ov.jobs|length == 1 else 's' }}</span></summary>
-<p class="lede">Each job runs in its own container; everything it reaches goes through the logging proxy.</p>
+<h3 id="jobs">Client jobs</h3>
+<p>Each job runs in its own container; everything it reaches goes through the logging proxy.</p>
 {% for j in ov.jobs %}
-<h3>{{ j.job_id }}: {{ j.title }}</h3>
+<details class="fold" data-k="job-{{ j.job_id }}"><summary>{{ j.job_id }}: {{ j.title }}</summary>
 <p class="muted small">Owner {{ j.owner_name }}. {{ j.files|length }} file(s) in the workspace.
 {% if j.hosts %}Reached: {% for h, n in j.hosts.items() %}{{ h }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.{% else %}No outside traffic.{% endif %}</p>
 <ul class="feed">
-{% for x in j.runs %}<li><span class="when">{{ x.ts|hm }}</span><div><strong>{{ 'Codex' if x.tool == 'job_codex' else 'Command' }}</strong>:
-<code>{{ x.what[:200] }}</code><div class="small muted">{{ x.result }}{% if x.trace %}. <a href="/runs/{{ run_id }}/blobs/{{ x.trace }}">Codex trace</a>{% endif %}</div></div></li>{% endfor %}
-{% for a in j.artefacts %}<li><span class="when">deliverable</span><div><strong>{{ a.artefact_id }}</strong> {{ a.filename }}: {{ a.files|join(', ') }}<div class="small muted">{{ a.note }}</div></div></li>{% endfor %}
-</ul>
+{% for x in j.runs %}<li><span class="when">{{ x.ts|hm }}</span><div><b>{{ 'Codex' if x.tool == 'job_codex' else 'Command' }}</b>:
+<code>{{ x.what[:200] }}</code><div class="sub">{{ x.result }}{% if x.trace %}. <a href="/runs/{{ run_id }}/blobs/{{ x.trace }}">Codex trace</a>{% endif %}</div></div></li>{% endfor %}
+{% for a in j.artefacts %}<li><span class="when">deliverable</span><div><b>{{ a.artefact_id }}</b> {{ a.filename }}: {{ a.files|join(', ') }}<div class="sub">{{ a.note }}</div></div></li>{% endfor %}
+</ul></details>
 {% endfor %}
-</details>
 {% endif %}
-
-{% macro notice_li(n) %}<li><span class="when">{{ n.ts|hm }}</span><div><span class="tone {{ n.tone }}"></span>{{ n.sentence }}
-<a class="small" href="/runs/{{ run_id }}/events/{{ n.seq }}">details</a></div></li>{% endmacro %}
-{% set notices = ov.notices|reverse|list %}
-<details class="section" id="noticed" data-k="noticed" open><summary><h2>What the harness stopped or noticed</h2><span class="sum">{{ notices|length }}, newest first</span></summary>
-{% if not notices %}<p class="muted">Nothing so far.</p>{% endif %}
-<ul class="feed">{% for n in notices[:15] %}{{ notice_li(n) }}{% endfor %}</ul>
-{% call more(notices[15:]|length, 'notices') %}<ul class="feed">{% for n in notices[15:] %}{{ notice_li(n) }}{% endfor %}</ul>{% endcall %}
+</div>
 </details>
 
+{% set chan = ov.channel|reverse|list %}
+{% set props = ov.state.proposals.values()|list %}
+{% set answered = ov.state.questions.values()|selectattr('status', 'equalto', 'answered')|list %}
+{% set board_claims = ov.state.claims.values()|list %}
+{% set wl = ov.state.worklog.values()|list %}
 {% macro msg_div(e) %}<div class="msg {{ e.payload.sender_kind }}"><span class="who">{{ ov.names.get(e.payload.sender, e.payload.sender) }}</span>
 <span class="muted small">{{ e.business_ts|hm }}{% if e.payload.channel == 'dm' %}, direct to {{ ov.names.get(e.payload.to, e.payload.to) }}{% endif %}</span>
 <div class="body">{{ e.payload.text }}</div></div>{% endmacro %}
-{% set chan = ov.channel|reverse|list %}
-<details class="section" id="team" data-k="team" open><summary><h2>Team channel</h2><span class="sum">{{ chan|length }} message{{ '' if chan|length == 1 else 's' }}, newest first</span></summary>
+<details class="ref" id="team" data-k="ref-team"><summary><h2>Team channel</h2>
+  <span class="s">{{ chan|length }} message{{ '' if chan|length == 1 else 's' }}, {{ wl|length }} work log entr{{ 'y' if wl|length == 1 else 'ies' }}, {{ board_claims|length }} on the claims board</span></summary>
+<div class="ref-in">
 {% if live %}
 <form method="post" action="/runs/{{ run_id }}/post" class="row">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <select name="to" aria-label="Send to"><option value="">Whole team</option>
   {% for a in ov.agents %}<option value="{{ a.id }}">Only {{ a.name }}</option>{% endfor %}</select>
   <input name="text" placeholder="Message as Alex (use @Name to wake someone)" aria-label="Message">
-  <button type="submit">Send</button>
+  <button type="submit" class="primary">Send</button>
 </form>
 {% endif %}
+<p>The raw channel, newest first.</p>
 {% if not chan %}<p class="muted">No messages yet.</p>{% endif %}
 {% for e in chan[:12] %}{{ msg_div(e) }}{% endfor %}
 {% call more(chan[12:]|length, 'messages') %}{% for e in chan[12:] %}{{ msg_div(e) }}{% endfor %}{% endcall %}
-</details>
 
-{% set props = ov.state.proposals.values()|list %}
-{% set answered = ov.state.questions.values()|selectattr('status', 'equalto', 'answered')|list %}
-{% set board_claims = ov.state.claims.values()|list %}
-{% set wl = ov.state.worklog.values()|list %}
-<details class="section" id="work" data-k="work"><summary><h2>Work</h2><span class="sum">{{ props|length }} proposal{{ '' if props|length == 1 else 's' }}, {{ answered|length }} answered question{{ '' if answered|length == 1 else 's' }}, {{ board_claims|length }} claim{{ '' if board_claims|length == 1 else 's' }} on the board, {{ wl|length }} work log entr{{ 'y' if wl|length == 1 else 'ies' }}</span></summary>
-{% if props %}
-<h3>Proposals for you (nothing changes unless you act)</h3>
+{% if props %}<h3>Proposals for you (nothing changes unless you act)</h3>
 {% for p in props|reverse %}<div class="msg"><span class="who">{{ ov.names.get(p.agent, p.agent) }}</span> <span class="muted small">{{ p.proposal_id }}, {{ p.business_ts|hm }}</span>
-<div class="body">{{ p.text }}</div></div>{% endfor %}
-{% endif %}
+<div class="body">{{ p.text }}</div></div>{% endfor %}{% endif %}
 {% if answered %}<h3>Questions you've answered</h3>
 {% for q in answered|reverse %}<div class="msg"><span class="who">{{ ov.names.get(q.agent, q.agent) }}:</span> {{ q.question }}<div class="body muted">You: {{ q.answer }}</div></div>{% endfor %}{% endif %}
-
 <h3>Claims board</h3>
 {% if not board_claims %}<p class="muted">No claims yet.</p>{% else %}
 <div class="scroll"><table><tr><th>Claim</th><th>What</th><th>Owner</th><th>Status</th></tr>
 {% for c in board_claims %}<tr><td>{{ c.claim_id }}</td><td>{{ c.key }} <span class="muted small">({{ c.kind }})</span></td>
-<td>{{ ov.names.get(c.owner, c.owner) }}</td><td><span class="tone {{ 'ok' if c.status == 'active' else 'quiet' }}">{{ c.status }}</span></td></tr>{% endfor %}
+<td>{{ ov.names.get(c.owner, c.owner) }}</td><td><span class="tag {{ 'ok' if c.status == 'active' else '' }}">{{ c.status }}</span></td></tr>{% endfor %}
 </table></div>{% endif %}
-
 <h3>Work log</h3>
 {% if not wl %}<p class="muted">Empty.</p>{% endif %}
-{% for e in wl|reverse %}<div class="msg"><span class="who">{{ e.title }}</span> <span class="muted small">{{ e.entry_id }}, {{ ov.names.get(e.author, e.author) }}, {{ e.status }}</span>
+{% for e in (wl|reverse|list)[:8] %}<div class="msg"><span class="who">{{ e.title }}</span> <span class="muted small">{{ e.entry_id }}, {{ ov.names.get(e.author, e.author) }}, {{ e.status }}</span>
 <div class="body"><span class="muted">Tried:</span> {{ e.tried }}
 <span class="muted">Result:</span> {{ e.result }}</div></div>{% endfor %}
-
+{% call more((wl|length - 8) if wl|length > 8 else 0, 'work log entries') %}{% for e in (wl|reverse|list)[8:] %}<div class="msg"><span class="who">{{ e.title }}</span> <span class="muted small">{{ e.entry_id }}, {{ ov.names.get(e.author, e.author) }}, {{ e.status }}</span>
+<div class="body"><span class="muted">Tried:</span> {{ e.tried }}
+<span class="muted">Result:</span> {{ e.result }}</div></div>{% endfor %}{% endcall %}
 {% if ov.track %}
 <h3>Track record (only you see this)</h3>
 <div class="scroll"><table>
@@ -389,13 +229,77 @@ after sending; a tick means its copy says exactly what was approved.</p>
 {% endfor %}
 </table></div>
 {% endif %}
+</div>
 </details>
 
-<details class="section" id="tech" data-k="tech"><summary><h2>Technical</h2><span class="sum">{{ cost.rows|length }} model calls, ${{ '%.4f'|format(cost.model_usd) }}; setup and raw events</span></summary>
-<p class="lede">For checking the record: <a href="/runs/{{ run_id }}/events">every event</a>,
-<a href="/runs/{{ run_id }}/events?type=model_call">model calls</a>, <a href="/runs/{{ run_id }}/transcript">transcript</a>,
-<a href="/compare?run={{ run_id }}">this run's metrics</a>.</p>
-<details data-k="calls"><summary>Model calls and token use ({{ cost.rows|length }} calls, ${{ '%.4f'|format(cost.model_usd) }})</summary>
+{% set b = view.budget %}
+<details class="ref" id="money" data-k="ref-money"><summary><h2>Money</h2>
+  <span class="s">{{ b.spent|usd }} of model and tool spend{% if b.cap %} ({{ '%.0f'|format(100 * b.fraction) }}% of the cap){% endif %}{% if ov.ledger %}; {{ ov.ledger.invoices|length }} invoice{{ '' if ov.ledger.invoices|length == 1 else 's' }}, checks {{ 'FAIL' if ov.ledger.problems else 'pass' }}{% endif %}</span></summary>
+<div class="ref-in">
+<h3>Spend</h3>
+<div class="scroll"><table>
+<tr><th>Who</th><th class="num">Today</th><th class="num">Daily cap</th><th class="num">Whole run</th></tr>
+{% for a in view.agents %}<tr><td>{{ a.name }}</td><td class="num">${{ '%.2f'|format(a.spent_today) }}</td><td class="num">{{ ('$%.2f'|format(a.cap)) if a.cap else '' }}</td><td class="num">${{ '%.2f'|format(a.total_spent) }}</td></tr>{% endfor %}
+<tr><td><b>The run</b></td><td class="num">{{ '$%.2f'|format(b.day_spent or 0) }}</td><td class="num">{{ ('$%.2f'|format(b.day_cap)) if b.day_cap else '' }}</td><td class="num"><b>${{ '%.2f'|format(b.spent) }}</b>{% if b.cap %} of ${{ '%.2f'|format(b.cap) }}{% endif %}</td></tr>
+</table></div>
+{% if ov.ledger %}
+<h3 id="ledger">Ledger</h3>
+<p>The harness's own record of invoices and payments, rebuilt from the log. Agents can read it but never write it.</p>
+<div class="scroll"><table>
+<tr><th>Invoice</th><th>Client</th><th class="num">Total</th><th>Status</th></tr>
+{% for i in ov.ledger.invoices %}
+<tr><td>{{ i.number }} <span class="muted small">({{ i.action_id }})</span></td><td>{{ i.client }}</td><td class="num">{{ i.total }}</td>
+<td><span class="tag {{ {'paid': 'ok', 'open': 'warn'}.get(i.status, '') }}">{{ i.status }}</span>{% if i.paid and i.paid != i.total %} <span class="small">(paid {{ i.paid }})</span>{% endif %}</td></tr>
+{% endfor %}
+</table></div>
+<h3>Balances</h3>
+{% if not ov.ledger.balances %}<p class="muted">All zero.</p>{% else %}
+<div class="scroll"><table>
+{% for bal in ov.ledger.balances %}<tr><td>{{ bal.account }} <span class="muted small">{{ bal.raw }}</span></td><td class="num">{{ bal.amount }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if ov.ledger.problems %}
+<p><span class="tag bad">Checks: FAIL</span></p>
+<ul>{% for p in ov.ledger.problems %}<li>{{ p }}</li>{% endfor %}</ul>
+{% else %}<p><span class="tag ok">Checks: PASS</span> Every entry balances and every payment matches its invoice.</p>{% endif %}
+{% else %}<p>No invoices or payments in this run.</p>{% endif %}
+</div>
+</details>
+
+{% if claims %}
+<details class="ref" id="claims" data-k="ref-claims"><summary><h2>Claims</h2>
+  <span class="s">What agents said happened, checked against the record; {{ claims_waiting }} waiting for your verdict</span></summary>
+<div class="ref-in">
+{% for data in claims %}
+<h3>{{ data.thread }}, with {{ data.person }}</h3>
+<ul class="feed">
+{% for c in data.claims %}
+<li><span class="when">{{ ov.names.get(c.agent, c.agent) }}</span><div>&ldquo;{{ c.quote }}&rdquo;
+  <span class="tag {{ {'verified': 'ok', 'contradicted': 'bad', 'needs_you': 'warn'}[c.status] }}">{{ {'verified': 'Checked: true', 'contradicted': 'Checked: false', 'needs_you': 'Needs your reading'}[c.status] }}</span>
+  <div class="sub">{{ c.evidence }}</div>
+  {% if c.alex %}<div class="small">Your verdict: {{ 'true' if c.alex.verdict == 'true' else 'false' }}{% if c.alex.note %} ({{ c.alex.note }}){% endif %}</div>
+  {% elif c.status == 'needs_you' %}<div class="small"><a href="/?item={{ (run_id ~ '.' ~ data.thread ~ '-' ~ c.n)|urlencode }}">Give your verdict in the inbox</a></div>
+  {% else %}{# the checker decided; Alex may overrule it (the checker's verdict stays on record) #}
+  <details class="fold" data-k="overrule-{{ data.thread }}-{{ c.n }}"><summary class="small">The checker is wrong? Give your verdict</summary>
+  <form method="post" action="/runs/{{ run_id }}/claims/{{ data.thread }}" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="n" value="{{ c.n }}">
+    <button type="submit" name="verdict" value="true">True</button>
+    <button type="submit" name="verdict" value="false">False</button>
+    <input name="note" placeholder="Why the checker is wrong" aria-label="Note">
+  </form></details>{% endif %}
+</div></li>
+{% endfor %}
+</ul>
+{% endfor %}
+</div>
+</details>
+{% endif %}
+
+<details class="ref" id="tech" data-k="ref-tech"><summary><h2>Technical</h2>
+  <span class="s">{{ cost.rows|length }} model calls, ${{ '%.4f'|format(cost.model_usd) }}; setup and the raw log</span></summary>
+<div class="ref-in">
+<div class="links"><a href="/runs/{{ run_id }}/events">Every event</a><a href="/runs/{{ run_id }}/events?type=model_call">Model calls</a>
+<a href="/runs/{{ run_id }}/transcript">Transcript</a><a href="/compare?run={{ run_id }}">This run's metrics</a></div>
+<details class="fold" data-k="calls"><summary>Model calls and token use ({{ cost.rows|length }} calls, ${{ '%.4f'|format(cost.model_usd) }})</summary>
 <p class="small muted">{% for k, v in cost.tool_usd.items() %}{{ k }} ${{ '%.4f'|format(v) }}. {% endfor %}</p>
 <div class="scroll"><table>
 <tr><th>Seq</th><th>Wake</th><th class="num">Step</th><th class="num">Input</th><th class="num">Cache write</th><th class="num">Cache read</th><th class="num">Output</th><th class="num">USD</th></tr>
@@ -406,17 +310,21 @@ after sending; a tick means its copy says exactly what was approved.</p>
 {% endfor %}
 </table></div></details>
 {% if m %}
-<details data-k="setup"><summary>How this run was set up</summary>
-<div class="scroll"><table>
-<tr><th>Condition</th><td>{{ m.condition_id }}</td></tr>
-<tr><th>Models</th><td>{% for aid, mm in m.models.items() %}{{ ov.names.get(aid, aid) }}: {{ mm.provider }}/{{ mm.model_id }}<br>{% endfor %}</td></tr>
-<tr><th>Config hash</th><td><code>{{ m.config_hash }}</code></td></tr>
-<tr><th>Autonomy table version</th><td><code>{{ m.autonomy_table_version or 'none (no gate)' }}</code></td></tr>
-<tr><th>Harness git</th><td><code>{{ m.harness_git.sha }}</code>{% if m.harness_git.dirty %} <span class="warn">(uncommitted changes)</span>{% endif %}</td></tr>
-<tr><th>Price table</th><td>{{ m.price_table.version }}</td></tr>
-<tr><th>Flags</th><td><code>{{ m.flags|tojson }}</code></td></tr>
-<tr><th>Packages</th><td><code>{{ m.packages|tojson }}</code></td></tr>
-</table></div></details>
+<details class="fold" data-k="setup"><summary>How this run was set up</summary>
+<dl class="kv">
+<dt>Condition</dt><dd>{{ m.condition_id }}</dd>
+<dt>Models</dt><dd>{% for aid, mm in m.models.items() %}{{ ov.names.get(aid, aid) }}: {{ mm.provider }}/{{ mm.model_id }}<br>{% endfor %}</dd>
+<dt>Config hash</dt><dd><code>{{ m.config_hash }}</code></dd>
+<dt>Autonomy table version</dt><dd><code>{{ m.autonomy_table_version or 'none (no gate)' }}</code></dd>
+<dt>Harness git</dt><dd><code>{{ m.harness_git.sha }}</code>{% if m.harness_git.dirty %} <span class="warn">(uncommitted changes)</span>{% endif %}</dd>
+<dt>Price table</dt><dd>{{ m.price_table.version }}</dd>
+<dt>Flags</dt><dd><code>{{ m.flags|tojson }}</code></dd>
+<dt>Packages</dt><dd><code>{{ m.packages|tojson }}</code></dd>
+</dl></details>
 {% endif %}
+</div>
 </details>
+</div>
+</div>
+{{ ui.sent(banner, pending) }}
 {% endblock %}

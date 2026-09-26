@@ -1,19 +1,21 @@
 {% extends "base.html" %}
-{% block title %}Event {{ ev.seq }} · {{ run_id }}{% endblock %}
-{% block nav %}<nav><a href="/runs/{{ run_id }}">Back to the run</a>{% if ev.wake_id %}<a href="/runs/{{ run_id }}/events?wake={{ ev.wake_id }}">This wake</a>{% endif %}
-<a href="/runs/{{ run_id }}/events/{{ ev.seq - 1 }}">← prev</a><a href="/runs/{{ run_id }}/events/{{ ev.seq + 1 }}">next →</a></nav>{% endblock %}
+{% block title %}Event {{ ev.seq }}, {{ run_id }}{% endblock %}
+{% block crumb %}<span class="crumb"><a href="/runs/{{ run_id }}">{{ run_id }}</a> / <a href="/runs/{{ run_id }}/events">Events</a> / <b>{{ ev.seq }}</b></span>{% endblock %}
+{% block tools %}{% if ev.wake_id %}<a href="/runs/{{ run_id }}/events?wake={{ ev.wake_id }}">This wake</a>{% endif %}
+<a href="/runs/{{ run_id }}/events/{{ ev.seq - 1 }}">Previous</a><a href="/runs/{{ run_id }}/events/{{ ev.seq + 1 }}">Next</a>{% endblock %}
 {% block body %}
+<div class="page">
 <h1>Event {{ ev.seq }}: {{ ev.type }}</h1>
-<div class="scroll"><table>
-<tr><th>Event id</th><td><code>{{ ev.event_id }}</code></td></tr>
-<tr><th>Agent / incarnation</th><td>{{ ev.agent_id or '—' }} / {{ ev.incarnation or '—' }}</td></tr>
-<tr><th>Wake</th><td><code>{{ ev.wake_id or '—' }}</code></td></tr>
-<tr><th>Wall time (UTC)</th><td>{{ ev.wall_ts }}</td></tr>
-<tr><th>Business time</th><td>{{ ev.business_ts }}</td></tr>
-<tr><th>Source</th><td>{{ ev.source }}</td></tr>
-<tr><th>Parents</th><td>{% for p in ev.parent_ids %}<code>{{ p }}</code> {% endfor %}</td></tr>
-<tr><th>Hash</th><td><code>{{ ev.hash }}</code><br><span class="muted">prev <code>{{ ev.prev_hash }}</code></span></td></tr>
-</table></div>
+<dl class="kv card boxed" style="padding: 16px 20px">
+<dt>Event id</dt><dd><code>{{ ev.event_id }}</code></dd>
+<dt>Agent / incarnation</dt><dd>{{ ev.agent_id or 'none' }} / {{ ev.incarnation or 'none' }}</dd>
+<dt>Wake</dt><dd><code>{{ ev.wake_id or 'none' }}</code></dd>
+<dt>Wall time (UTC)</dt><dd>{{ ev.wall_ts }}</dd>
+<dt>Business time</dt><dd>{{ ev.business_ts }}</dd>
+<dt>Source</dt><dd>{{ ev.source }}</dd>
+<dt>Parents</dt><dd>{% for p in ev.parent_ids %}<code>{{ p }}</code> {% endfor %}</dd>
+<dt>Hash</dt><dd><code>{{ ev.hash }}</code><br><span class="muted">prev <code>{{ ev.prev_hash }}</code></span></dd>
+</dl>
 
 {% if ev.type == 'model_call' %}
 <h2>Response</h2>
@@ -28,7 +30,7 @@
 <h2>Request as sent ({{ req.messages|length }} messages)</h2>
 <p class="muted">System prompt and tools are identical for every call of this agent; see the manifest hashes.</p>
 {% for msg in req.messages %}
-<p><strong>{{ msg.role }}</strong></p>
+<p><b>{{ msg.role }}</b></p>
 {% for b in msg.content %}
   {% if b.type == 'text' %}<pre>{{ b.text }}</pre>
   {% elif b.type == 'tool_result' %}<p class="muted">tool_result for {{ b.tool_use_id }}{{ ' (error)' if b.is_error }}</p><pre>{{ b.content }}</pre>
@@ -41,4 +43,5 @@
 
 <h2>Payload</h2>
 <pre>{{ ev.payload|pretty }}</pre>
+</div>
 {% endblock %}

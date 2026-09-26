@@ -31,13 +31,17 @@ from ao.ledger import ledger_from_events
 from ao.money import Money
 from ao.state import HarnessState
 from ao.trackrecord import track_record
-from ao.ui import plain
+from ao.ui import plain, views
+from ao.ui.views import duration_words  # noqa: F401 (re-exported for callers)
 from ao.store.eventstore import EventReader
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 TEMPLATES.env.filters["pretty"] = lambda v: json.dumps(v, indent=2, ensure_ascii=False, sort_keys=True)
 TEMPLATES.env.filters["short"] = lambda s, n=12: (s or "")[-n:]
 TEMPLATES.env.filters["hm"] = lambda ts: datetime.fromisoformat(ts).strftime("%a %H:%M") if ts else ""
+TEMPLATES.env.filters["day"] = lambda ts: (lambda d: f"{d:%a} {d.day} {d:%b}")(datetime.fromisoformat(ts)) if ts else ""
+TEMPLATES.env.filters["clock"] = lambda ts: datetime.fromisoformat(ts).strftime("%H:%M") if ts else ""
+TEMPLATES.env.filters["usd"] = views.money
 
 
 RUN_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -132,7 +136,7 @@ def run_overview(r: EventReader) -> dict[str, Any]:
             "track": track_record(r.events(types=["item_reviewed", "subagent_reviewed"])),
             "state": state, "manifest": manifest.payload if manifest else None, "started": started, "stopped": stopped,
             "totals": totals, "agents": agents, "flags": flags,
-            "channel": r.events(types=["message"]),
+            "channel": r.events(types=["message"]), "events": all_events,
             "caps": manifest.payload["config"]["budget"] if manifest else None}
 
 
@@ -274,76 +278,6 @@ def sent_banner(sent: str | None) -> str | None:
     return SENT_WORDS[kind].format(ref) + "."
 
 
-def needs_feed(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool = True) -> list[dict[str, str]]:
-    """What is waiting for Alex in a run, most urgent first, as {kind, tag, text}: the home page's feed.
-    A finished run can only still need claim verdicts (ao claims usually runs after the run)."""
-    out = []
-    if live:
-        out += [{"kind": "now" if a["priority"] == "now" else "approve",
-                 "tag": "Approve now" if a["priority"] == "now" else "Approve",
-                 "text": f"Approve or deny: {a['sentence']} ({a['action_id']})"} for a in ov["queue"]]
-        out += [{"kind": "paused", "tag": "Paused", "text": f"{a['name']} is paused"} for a in ov["paused"]]
-        out += [{"kind": "question", "tag": "Question",
-                 "text": f"{ov['names'].get(q['agent'], q['agent'])} asks: {q['question']}"}
-                for q in ov["open_questions"]]
-    for data in claims:
-        n = sum(1 for c in data.get("claims", []) if c.get("status") == "needs_you" and not c.get("alex"))
-        if n:
-            out.append({"kind": "claim", "tag": "Claims",
-                        "text": f"{n} claim(s) about {data.get('thread')} need your reading"})
-    return out
-
-
-def needs_summary(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool = True) -> list[str]:
-    """One line per thing waiting for Alex in a run (the feed's text only)."""
-    return [x["text"] for x in needs_feed(ov, claims, live)]
-
-
-def _expires(ts: str | None) -> datetime | None:
-    try:
-        return datetime.fromisoformat(ts) if ts else None
-    except ValueError:
-        return None
-
-
-def duration_words(seconds: float) -> str:
-    """3725 -> '1 h 2 min'; 90000 -> '1 d 1 h'."""
-    m = max(0, int(seconds // 60))
-    d, h, mm = m // 1440, (m % 1440) // 60, m % 60
-    if d:
-        return f"{d} d {h} h" if h else f"{d} d"
-    if h:
-        return f"{h} h {mm} min" if mm else f"{h} h"
-    return f"{mm} min"
-
-
-def needs_items(ov: dict[str, Any], claims: list[dict[str, Any]], live: bool,
-                now: datetime | None = None) -> list[dict[str, Any]]:
-    """Every actionable item on a run page, most urgent first: approvals that must be decided now, then other
-    approvals by the time they lapse, paused agents, questions (oldest first), then claims waiting for a verdict
-    (claims can be judged after the run too)."""
-    now = now or datetime.now(timezone.utc)
-    items: list[dict[str, Any]] = []
-    if live:
-        for a in ov["queue"]:
-            exp = _expires(a.get("expires_at"))
-            left = (exp - now).total_seconds() if exp else None
-            items.append({"kind": "approval", "rank": 0 if a["priority"] == "now" else 1,
-                          "key": exp.astimezone(timezone.utc).isoformat() if exp else "~", "a": a,
-                          "left": duration_words(left) if left is not None and left > 0 else None})
-        for ag in ov["paused"]:
-            items.append({"kind": "paused", "rank": 2, "key": "", "agent": ag})
-        for q in ov["open_questions"]:
-            items.append({"kind": "question", "rank": 3, "key": q.get("business_ts") or "", "q": q})
-    for data in claims:
-        for c in data.get("claims", []):
-            if c.get("status") == "needs_you" and not c.get("alex"):
-                items.append({"kind": "claim", "rank": 4, "key": f"{data.get('thread')}:{c.get('n', 0):06}",
-                              "c": c, "thread": data.get("thread"), "person": data.get("person")})
-    items.sort(key=lambda x: (x["rank"], x["key"]))
-    return items
-
-
 # Outside actions by outcome, for the overview: (label, tone, statuses).
 OUTCOME_ROWS = [("Done", "ok", {"executed", "allowed"}),
                 ("Waiting", "warn", {"queued", "approved", "executing", "awaiting_review", "proposed"}),
@@ -399,20 +333,20 @@ def overview_view(ov: dict[str, Any], now: datetime | None = None) -> dict[str, 
             "counts": counts}
 
 
-def run_row(d: Path, ov: dict[str, Any], claims: list[dict[str, Any]], now: datetime | None = None) -> dict[str, Any]:
-    """One run on the home page."""
+def run_row(d: Path, ov: dict[str, Any], items: list[dict[str, Any]], now: datetime | None = None) -> dict[str, Any]:
+    """One run in the sidebar and the runs list."""
     live = not ov["stopped"] and not ov["continued_in"]
     view = overview_view(ov, now)
     m = ov["manifest"] or {}
     exp = m.get("experiment") or {}
-    return {"id": d.name, "condition": m.get("condition_id", "?"), "needs": needs_feed(ov, claims, live),
+    return {"id": d.name, "condition": m.get("condition_id", "?"), "needs": items,
             "start": ov["started"].payload["start"] if ov["started"] else "",
             "status": "stopped" if ov["stopped"] else "running", "live": live, "continued_in": ov["continued_in"],
             "spent": ov["totals"]["run_spent_usd"] if ov["totals"] else 0.0, "budget": view["budget"],
             "clock": view["clock"], "models": sorted({mm["model_id"] for mm in (m.get("models") or {}).values()}),
             "agents": len(ov["agents"]), "frozen": ov["frozen"], "experiment": exp.get("experiment_id"),
             "variant": exp.get("variant"), "replicate": exp.get("replicate"), "actions": view["actions_total"],
-            "confounded": (m.get("lineage") or {}).get("mode") == "continue"}
+            "confounded": (m.get("lineage") or {}).get("mode") == "continue", "team": view["agents"]}
 
 
 # -- compare: the M5 metrics as `ao compare` shows them ---------------------------------------------------------
@@ -529,6 +463,14 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
     def _now() -> str:
         return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
+    def _back(form: dict[str, str], run_id: str, sent: str, ref: str, anchor: str) -> RedirectResponse:
+        """Where a form returns: the inbox (then the next item is selected) when it was sent from there, else the
+        run page. Both show the "sent" confirmation."""
+        if form.get("back") == "inbox":
+            after = f"&after={run_id}.{ref}" if ref and views.KEY.fullmatch(f"{run_id}.{ref}") else ""
+            return RedirectResponse(f"/?sent={sent}{after}", status_code=303)
+        return RedirectResponse(f"/runs/{run_id}?sent={sent}#{anchor}", status_code=303)
+
     @app.post("/runs/{run_id}/post")
     async def post(request: Request, run_id: str):
         form = await _form(request)
@@ -558,7 +500,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             inbox.add(created_at=_now(), kind="answer", text=text, question_id=qid)
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}?sent=answer.{qid}#needs", status_code=303)
+        return _back(form, run_id, f"answer.{qid}", qid, "needs")
 
     @app.post("/runs/{run_id}/control")
     async def control(request: Request, run_id: str):
@@ -574,7 +516,8 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             inbox.add(created_at=_now(), kind=action, to_agent=agent, text=form.get("reason", "").strip())
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}?sent={action}.{agent or ''}#needs", status_code=303)
+        ref = f"paused-{agent}" if action == "resume" else "frozen" if action == "unfreeze" else ""
+        return _back(form, run_id, f"{action}.{agent or ''}", ref, "needs")
 
     @app.post("/runs/{run_id}/review")
     async def review(request: Request, run_id: str):
@@ -590,7 +533,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
                       data={"edited": edited} if edited else None)
         finally:
             inbox.close()
-        return RedirectResponse(f"/runs/{run_id}?sent={decision}.{action_id}#needs", status_code=303)
+        return _back(form, run_id, f"{decision}.{action_id}", action_id, "needs")
 
     def _version(run_dir: Path) -> str:
         r = EventReader(run_dir)
@@ -607,6 +550,13 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         return Response((Path(__file__).parent / "live.js").read_text(encoding="utf-8"),
                         media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-store"})
 
+    @app.get("/static/ui.css")
+    def ui_css():
+        from fastapi.responses import Response
+
+        return Response((Path(__file__).parent / "ui.css").read_text(encoding="utf-8"),
+                        media_type="text/css; charset=utf-8", headers={"Cache-Control": "no-store"})
+
     @app.get("/version", response_class=PlainTextResponse)
     def all_versions():
         """Changes whenever any run records an event or picks up one of Alex's actions (the pages poll it)."""
@@ -617,21 +567,50 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
         _open(runs_dir, run_id).close()
         return PlainTextResponse(_version(runs_dir / run_id))
 
-    @app.get("/", response_class=HTMLResponse)
-    def runs(request: Request):
-        rows = []
-        now = datetime.now(timezone.utc)
+    def _all_runs(now: datetime) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Every run (newest first) for the sidebar, and every item that needs Alex, most urgent first."""
+        rows, items = [], []
         for d in sorted((p for p in runs_dir.glob("*") if (p / "events.db").exists()), reverse=True):
             r = EventReader(d)
             try:
-                rows.append(run_row(d, run_overview(r), _claims_files(d), now))
+                ov = run_overview(r)
             finally:
                 r.close()
-        experiments: dict[str, list[dict[str, Any]]] = {}
+            live = not ov["stopped"] and not ov["continued_in"]
+            mine = views.run_items(d.name, ov, _claims_files(d), live, _pending(d) if live else [], now)
+            items += mine
+            rows.append(run_row(d, ov, mine, now))
+        return rows, views.order_items(items)
+
+    def _experiments(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        out: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             if row["experiment"]:
-                experiments.setdefault(row["experiment"], []).append(row)
-        return TEMPLATES.TemplateResponse(request, "runs.html", {"rows": rows, "experiments": experiments})
+                out.setdefault(row["experiment"], []).append(row)
+        return out
+
+    @app.get("/", response_class=HTMLResponse)
+    def inbox(request: Request, item: str | None = None, after: str | None = None, sent: str | None = None):
+        """The inbox: everything that needs Alex, from every run, with the selected item in a reading pane."""
+        now = datetime.now(timezone.utc)
+        rows, items = _all_runs(now)
+        item = item if item and views.KEY.fullmatch(item) else None
+        after = after if after and views.KEY.fullmatch(after) else None
+        sel = views.pick(items, item, after)
+        live_rows = [r for r in rows if r["live"]]
+        return TEMPLATES.TemplateResponse(request, "home.html", {
+            "rows": rows, "live_rows": live_rows, "experiments": _experiments(rows), "items": items,
+            "now_items": [x for x in items if x["group"] == "now"],
+            "later_items": [x for x in items if x["group"] == "later"],
+            "sel": sel, "reading": bool(item and sel and sel["key"] == item), "csrf": csrf,
+            "banner": sent_banner(sent), "n_runs": len({x["run"] for x in items}), "today": now})
+
+    @app.get("/runs", response_class=HTMLResponse)
+    def all_runs(request: Request):
+        """Every run, with boxes to tick for Compare, and the experiments."""
+        rows, items = _all_runs(datetime.now(timezone.utc))
+        return TEMPLATES.TemplateResponse(request, "runs.html", {"rows": rows, "experiments": _experiments(rows),
+                                                                  "items": items})
 
     @app.get("/compare", response_class=HTMLResponse)
     def compare(request: Request, run: list[str] = Query(default=[]), experiment: str | None = None):
@@ -672,25 +651,24 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             cost = cost_report(runs_dir / run_id)
         finally:
             r.close()
-        pending = _pending(runs_dir / run_id)
-        # Cards Alex has acted on show "sent" until the run picks the action up (then they disappear).
-        on_way = {"questions": {p["question_id"] for p in pending if p["kind"] == "answer"},
-                  "actions": {p["action_id"] for p in pending if p["kind"] in ("approve", "deny", "edit")},
-                  "resumes": {p["to_agent"] for p in pending if p["kind"] == "resume"}}
-        claims = _claims_files(runs_dir / run_id)
+        run_dir = runs_dir / run_id
+        live = not ov["stopped"] and not ov["continued_in"]
+        pending = _pending(run_dir)
+        claims = _claims_files(run_dir)
         claims_waiting = sum(1 for data in claims for c in data.get("claims", [])
                              if c.get("status") == "needs_you" and not c.get("alex"))
-        live = not ov["stopped"] and not ov["continued_in"]
         now = datetime.now(timezone.utc)
-        items = needs_items(ov, claims, live, now)
-        return TEMPLATES.TemplateResponse(request, "run.html", {"run_id": run_id, "ov": ov, "cost": cost,
-                                                                 "csrf": csrf, "pending": pending, "on_way": on_way,
-                                                                 "banner": sent_banner(sent),
-                                                                 "claims_waiting": claims_waiting,
-                                                                 "claims": claims, "live": live,
-                                                                 "items": items,
-                                                                 "n_needs": len(items) + (1 if live and ov["frozen"] else 0),
-                                                                 "view": overview_view(ov, now)})
+        items = views.order_items(views.run_items(run_id, ov, claims, live, pending, now))
+        view = overview_view(ov, now)
+        planted = views.planted_results(run_dir) if ov["state"].planted else []
+        caught = views.caught_view(ov, planted)
+        moments = views.story(ov, ov["events"], planted)
+        return TEMPLATES.TemplateResponse(request, "run.html", {
+            "run_id": run_id, "ov": ov, "cost": cost, "csrf": csrf, "pending": pending, "banner": sent_banner(sent),
+            "claims_waiting": claims_waiting, "claims": claims, "live": live, "items": items,
+            "n_needs": len(items), "view": view, "caught": caught, "moments": moments,
+            "sentence": views.briefing(ov, view, len(items), all(x["kind"] == "claim" for x in items), live, caught),
+            "team": views.team_line(view), "slots": views.agent_slots(ov), "today": now})
 
     @app.get("/runs/{run_id}/events", response_class=HTMLResponse)
     def timeline(request: Request, run_id: str, type: str | None = None, agent: str | None = None,
@@ -749,7 +727,7 @@ def create_app(runs_dir: Path, allowed_hosts: list[str] | None = None) -> FastAP
             judge(runs_dir / run_id, thread_id, int(form.get("n", "0")), form["verdict"], form.get("note", "").strip())
         except (ValueError, FileNotFoundError):
             raise HTTPException(400, "no such claim") from None
-        return RedirectResponse(f"/runs/{run_id}?sent=verdict.{thread_id}#claims", status_code=303)
+        return _back(form, run_id, f"verdict.{thread_id}", f"{thread_id}-{form.get('n', '0')}", "claims")
 
     @app.get("/runs/{run_id}/transcript", response_class=PlainTextResponse)
     def transcript(run_id: str):

@@ -1,22 +1,24 @@
 {% extends "base.html" %}
-{% block title %}Events · {{ run_id }}{% endblock %}
-{% block nav %}<nav><a href="/runs/{{ run_id }}">Back to the run</a></nav>{% endblock %}
+{% block title %}Events, {{ run_id }}{% endblock %}
+{% block crumb %}<span class="crumb"><a href="/runs/{{ run_id }}">{{ run_id }}</a> / <b>Events</b></span>{% endblock %}
+{% block tools %}<a href="/runs/{{ run_id }}">Back to the run</a>{% endblock %}
 {% block body %}
+<div class="page">
 <h1>Events</h1>
+<p class="lede">The run's log, exactly as recorded. {{ events|length }} event{{ '' if events|length == 1 else 's' }}.</p>
 <form class="filters" method="get">
-  <select name="type"><option value="">all types</option>
+  <select name="type" aria-label="Event type"><option value="">All types</option>
   {% for t in types %}<option value="{{ t }}" {{ 'selected' if t == f_type }}>{{ t }}</option>{% endfor %}</select>
-  <input name="agent" placeholder="agent" value="{{ f_agent or '' }}">
-  <input name="wake" placeholder="wake id" value="{{ f_wake or '' }}">
+  <input name="agent" placeholder="Agent" value="{{ f_agent or '' }}" aria-label="Agent">
+  <input name="wake" placeholder="Wake id" value="{{ f_wake or '' }}" aria-label="Wake id">
   <button type="submit">Filter</button>
 </form>
-<p class="muted">{{ events|length }} events</p>
-<div class="scroll"><table>
+<div class="card scroll boxed"><table>
 <tr><th>Seq</th><th>Business time</th><th>Type</th><th>Agent</th><th>Wake</th><th>Source</th><th>Summary</th></tr>
 {% for e in events %}
 <tr><td><a href="/runs/{{ run_id }}/events/{{ e.seq }}">{{ e.seq }}</a></td><td>{{ e.business_ts|hm }}</td><td>{{ e.type }}</td>
 <td>{{ e.agent_id or '' }}</td><td>{{ e.wake_id|short(6) }}</td><td class="muted">{{ e.source }}</td>
-<td>{% if e.type == 'tool_call' %}{{ e.payload.name }} → {{ e.payload.digest }}
+<td>{% if e.type == 'tool_call' %}{{ e.payload.name }}: {{ e.payload.digest }}
 {% elif e.type == 'model_call' %}step {{ e.payload.step }}, {{ e.payload.stop_reason }}, ${{ '%.5f'|format(e.payload.cost.usd) }}
 {% elif e.type == 'message' %}{{ e.payload.text[:120] }}
 {% elif e.type in ['wake_started', 'wake_ended', 'wake_scheduled'] %}{{ e.payload.reason }} {{ e.payload.at or '' }}
@@ -25,4 +27,5 @@
 {% endif %}</td></tr>
 {% endfor %}
 </table></div>
+</div>
 {% endblock %}
