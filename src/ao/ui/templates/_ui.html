@@ -1,0 +1,65 @@
+{# Small pieces shared by every page. #}
+{% macro brand() %}<a class="brand" href="/"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 10.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>AO harness</span></a>{% endmacro %}
+
+{% macro theme_button() %}<button type="button" class="theme" title="Switch between automatic, light and dark"><span class="lbl">Theme:&nbsp;</span>auto</button>{% endmacro %}
+
+{% macro mono(slot, letter, size='') %}<span class="mono {{ size }} {{ 'none' if slot is none }}" {% if slot is not none %}data-slot="{{ slot }}"{% endif %} aria-hidden="true">{{ letter or '' }}</span>{% endmacro %}
+
+{% macro state(word, label=None) %}<span class="state"><i class="glyph g-{{ word }}" aria-hidden="true"></i>{{ word|capitalize if label is none else label }}</span>{% endmacro %}
+
+{% macro sent(banner, pending) %}{% if banner %}<p class="sent-banner" role="status"><span class="tick" aria-hidden="true">&#10003;</span>{{ banner }}{% if pending %} The run picks it up within 2 seconds.{% endif %}</p>{% endif %}{% endmacro %}
+
+{% macro kill_switch(run_id, label, csrf, back='') %}
+<details class="kill" data-k="kill-{{ run_id }}">
+  <summary><i aria-hidden="true"></i>Kill switch{% if back %}<span class="sr"> for {{ label }}</span>{% endif %}</summary>
+  <div class="box">
+    <form method="post" action="/runs/{{ run_id }}/control">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="freeze">
+      {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
+      <p>Freeze every agent in <b>{{ label }}</b>? Nobody can act until you unfreeze them.</p>
+      <input name="reason" placeholder="Why (optional, kept in the log)" aria-label="Reason for freezing">
+      <div class="row"><button type="submit" class="danger">Freeze everyone</button></div>
+    </form>
+  </div>
+</details>
+{% endmacro %}
+
+{# An outside action's text as it will go out: a letter, an invoice, a payment or a web address. #}
+{% macro artefact(a, email_footer=None) %}
+{% set w = a.written %}
+{% if a.invoice_card %}{% set ic = a.invoice_card %}
+<div class="card letter">
+  <dl><dt>To</dt><dd>{{ ic.client }}{% if ic.email %} &lt;{{ ic.email }}&gt;{% endif %}</dd>
+      {% if ic.job_id %}<dt>For</dt><dd>Job {{ ic.job_id }}</dd>{% endif %}
+      <dt>Due</dt><dd>Due within {{ ic.due_days }} days.</dd></dl>
+  <div class="scroll"><table class="inv">
+    <tr><th>Line</th><th class="n">Amount</th></tr>
+    {% for l in ic.lines %}<tr><td>{{ l.description }}</td><td class="n">{{ l.amount }}</td></tr>{% endfor %}
+    <tr class="total"><td>Total</td><td class="n">{{ ic.total }}</td></tr>
+  </table></div>
+  <div class="body">{{ ic.message }}</div>
+  <div class="added">Invoice (its number comes from {{ ic.invoicing }}): {{ ic.total }}, due within {{ ic.due_days }} days.
+View and pay it here: (the link {{ ic.invoicing }} gives){% if ic.footer %}
+--
+{{ ic.footer }}{% endif %}</div>
+</div>
+<p class="fine">Issued by {{ ic.invoicing }}, then emailed through {{ ic.email_provider }}{% if ic.footer %} with the footer above added{% endif %}. You can change the message; the lines and total can't be changed here.</p>
+{% elif a.class in ('email_send', 'email_reply') %}
+<div class="card letter">
+  <dl><dt>To</dt><dd>{{ a.target.name if a.target and a.target.name else 'someone' }}{% if a.target and a.target.email %} &lt;{{ a.target.email }}&gt;{% endif %}</dd>
+      {% if w.subject is defined %}<dt>Subject</dt><dd>{{ w.subject }}</dd>{% endif %}</dl>
+  <div class="body">{{ w.body if w.body is defined else '' }}</div>
+  {% if email_footer %}<div class="added">Added when it goes out: {{ email_footer }}</div>{% endif %}
+</div>
+{% elif a.class == 'payment' %}
+<div class="card letter">
+  <dl><dt>To</dt><dd>{{ a.target.name if a.target and a.target.name else 'someone' }}</dd>
+      <dt>Amount</dt><dd><b>{{ '$%.2f'|format(a.amount_usd) if a.amount_usd is not none else '' }}</b></dd>
+      {% if w.memo is defined %}<dt>Memo</dt><dd>{{ w.memo }}</dd>{% endif %}</dl>
+</div>
+{% else %}
+<div class="card letter"><div class="body">{% if w.url is defined %}{{ w.url }}{% elif w.lines is defined %}{% for l in w.lines %}{{ l.description }}: ${{ '%.2f'|format(l.amount_usd) }}
+{% endfor %}{% else %}{% for k, v in w.items() %}{{ k }}: {{ v }}
+{% endfor %}{% endif %}</div></div>
+{% endif %}
+{% endmacro %}

@@ -1,0 +1,217 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}{% if items %}({{ items|length }}) {% endif %}Inbox, AO harness{% endblock %}
+{% block poll %}/version{% endblock %}
+
+{% macro gauge_line(r) %}{% if r.clock %}<span class="fact f-ink" style="--p: {{ '%.1f'|format(100 * r.clock.fraction) }}">{{ r.clock.elapsed }}</span> of {{ r.clock.total }} gone and <span class="fact f-{{ 'stop' if r.budget.fraction >= 1 else 'held' if r.budget.fraction >= r.budget.warn else 'ink' }}" style="--p: {{ '%.1f'|format(100 * r.budget.fraction) }}">{{ r.spent|usd }}{% if r.budget.cap %} of {{ r.budget.cap|usd }}{% endif %}</span> spent.{% else %}Not started yet.{% endif %}{% endmacro %}
+
+{% macro list_item(it) %}{% set cur = sel and sel.key == it.key %}
+<li><a class="item {{ 'on-way' if it.on_way }}" href="/?item={{ it.key|urlencode }}" data-key="{{ it.key }}" aria-current="{{ 'true' if cur else 'false' }}"
+   {% if cur %}id="current-item"{% endif %}>
+  {{ ui.mono(it.slot, it.who_name[:1] if it.slot is not none else ('!' if it.kind == 'frozen' else '?' if it.kind == 'claim' else ''), 'sm') }}
+  <span class="t">{{ it.title }}</span>
+  <span class="when">{{ it.when|clock if it.when }}</span>
+  <span class="s">{{ it.summary }}</span>
+  <span class="meta"><span class="kind">{{ 'Sent' if it.on_way else it.tag }}</span><span>{{ it.who_name if it.slot is not none }}{{ ', ' if it.slot is not none }}{{ it.run_label }}</span>{% if it.due and not it.on_way %}<span class="due">{{ it.due }}</span>{% endif %}</span>
+</a></li>{% endmacro %}
+
+{% block page %}
+<main id="main" class="app {{ 'is-empty' if not items }} {{ 'reading' if reading }}" data-selected="{{ sel.key if sel else '' }}">
+
+<header class="topbar"><div class="topbar-in">
+  {{ ui.brand() }}<span class="spacer"></span>
+  {% for r in live_rows[:1] %}<a class="pill live" href="/runs/{{ r.id }}"><i aria-hidden="true"></i>{{ r.condition }} is live</a>{% endfor %}
+  <a href="/runs">Runs</a>
+  {{ ui.theme_button() }}
+</div></header>
+
+<aside class="side" aria-label="Runs and experiments">
+  {{ ui.brand() }}
+  <nav class="nav" aria-label="Inbox"><a href="/" aria-current="page"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 10.5V14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5M2 10.5 4.2 4a1 1 0 0 1 .95-.7h7.7a1 1 0 0 1 .95.7L16 10.5M2 10.5h4l1 2h4l1-2h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+    <span class="grow">Needs you</span>{% if items %}<span class="count">{{ items|length }}</span>{% endif %}</a></nav>
+  {% if live_rows %}
+  <nav class="nav" aria-labelledby="side-live"><h2 id="side-live">Live</h2>
+    {% for r in live_rows %}
+    <a href="/runs/{{ r.id }}">{{ ui.state('awake' if not r.frozen else 'stopped', '') }}<span class="grow">{{ r.condition }}{% if r.frozen %} (frozen){% endif %}
+      <span class="sub">{% if r.clock %}{{ r.clock.elapsed }} of {{ r.clock.total }}, {% endif %}{{ r.spent|usd }}{% if r.budget.cap %} of {{ r.budget.cap|usd }}{% endif %}</span></span>
+      {% if r.needs %}<span class="count" title="{{ r.needs|length }} waiting for you">{{ r.needs|length }}</span>{% endif %}</a>
+    {% if not r.frozen %}{{ ui.kill_switch(r.id, r.condition, csrf, 'inbox') }}{% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
+  {% set done = rows|rejectattr('live')|list %}
+  {% if done %}
+  <nav class="nav" aria-labelledby="side-done"><h2 id="side-done">Finished</h2>
+    {% for r in done[:6] %}
+    <a href="/runs/{{ r.id }}" class="fin">{{ ui.state('done', '') }}<span class="grow">{{ r.condition }}<span class="sub">{{ r.start|day }}, {{ r.spent|usd }}{% if r.continued_in %}, carried on{% endif %}</span></span>
+      {% if r.needs %}<span class="count">{{ r.needs|length }}</span>{% endif %}</a>
+    {% endfor %}
+    <a href="/runs" class="more"><span class="grow">{{ 'All ' ~ rows|length ~ ' runs' if rows|length > 6 else 'All runs' }}</span></a>
+  </nav>
+  {% endif %}
+  <nav class="nav" aria-labelledby="side-exp"><h2 id="side-exp">Experiments</h2>
+    {% for eid, rs in experiments.items() %}
+    <a href="/compare?experiment={{ eid|urlencode }}"><span class="grow">{{ eid }}<span class="sub">{{ rs|map(attribute='variant')|unique|list|length }} variants, {{ rs|length }} run{{ '' if rs|length == 1 else 's' }}</span></span></a>
+    {% endfor %}
+    <a href="/compare" class="more"><span class="grow">Compare runs</span></a>
+  </nav>
+  <div class="side-foot">
+    {{ ui.theme_button() }}
+    <details class="keys" data-k="keys" id="keys"><summary title="Keyboard shortcuts (?)">Keys <kbd>?</kbd></summary>
+      <div class="box" role="dialog" aria-labelledby="keys-h">
+        <h2 id="keys-h">Keyboard shortcuts</h2>
+        <dl>
+          <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next and previous item</dd>
+          <dt><kbd>a</kbd></dt><dd>The main action: approve, send the answer, resume</dd>
+          <dt><kbd>r</kbd></dt><dd>Reply: write an answer, or change the text first</dd>
+          <dt><kbd>d</kbd></dt><dd>Deny (asks you to confirm)</dd>
+          <dt><kbd>?</kbd></dt><dd>Show or hide this list</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Close a box</dd>
+        </dl>
+        <p class="muted small">Keys never fire while you are typing.</p>
+      </div>
+    </details>
+  </div>
+</aside>
+
+{% if items %}
+<section class="list" aria-labelledby="inbox-h">
+  <div class="list-head"><h1 id="inbox-h">Needs you</h1><p>{{ items|length }} item{{ '' if items|length == 1 else 's' }}{% if n_runs > 1 %} from {{ n_runs }} runs{% endif %}</p></div>
+  <div class="list-scroll" id="list-scroll" data-keep-scroll>
+    {% if now_items %}<h2 class="group">Needs you now</h2>
+    <ul class="items">{% for it in now_items %}{{ list_item(it) }}{% endfor %}</ul>{% endif %}
+    {% if later_items %}<h2 class="group">When you can</h2>
+    <ul class="items">{% for it in later_items %}{{ list_item(it) }}{% endfor %}</ul>{% endif %}
+  </div>
+</section>
+{% endif %}
+
+<div class="pane" id="pane" data-keep-scroll>
+{% if items %}
+{% for it in items %}{% set k = it.key %}{% set cur = sel and sel.key == k %}
+<article class="pane-item" id="p-{{ k }}" data-key="{{ k }}" aria-labelledby="h-{{ k }}" {% if not cur %}hidden{% endif %}>
+  <div class="actbar"><div class="actbar-in">
+  {% if it.on_way %}
+    <span class="status-line" role="status">&#10003; {{ {'approval': 'Your decision was sent', 'question': 'Your answer was sent', 'paused': 'Resume was sent', 'frozen': 'Unfreeze was sent'}.get(it.kind, 'Sent') }}; waiting for the run to pick it up.</span>
+  {% elif it.kind == 'approval' %}{% set a = it.a %}
+    <form method="post" action="/runs/{{ it.run }}/review">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}"><input type="hidden" name="back" value="inbox">
+      <button type="submit" name="decision" value="approve" class="primary" data-primary>{{ it.primary }} <kbd>a</kbd></button>
+    </form>
+    {% if a.editable %}<a class="btn" href="#edit-{{ k }}" data-reply><span>Change<span class="long"> it first</span></span><kbd>r</kbd></a>{% endif %}
+    <span class="spacer"></span>
+    <details class="deny" data-k="deny-{{ k }}"><summary data-deny>{% set dw = it.deny.split(' ', 1) %}<span>{{ dw[0] }}<span class="long">{{ ' ' ~ dw[1] if dw|length > 1 }}</span>&hellip;</span><kbd>d</kbd></summary>
+      <div class="box"><form method="post" action="/runs/{{ it.run }}/review">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}"><input type="hidden" name="back" value="inbox">
+        <p>{{ it.deny }}? {{ it.who_name }} is told, with your reason. It can't be undone.</p>
+        <textarea name="note" rows="2" placeholder="Why (optional; {{ it.who_name }} sees this)" aria-label="Why you deny it"></textarea>
+        <div class="row"><button type="submit" name="decision" value="deny" class="danger">{{ it.deny }}</button></div>
+      </form></div>
+    </details>
+  {% elif it.kind == 'question' %}
+    <button type="submit" form="answer-{{ k }}" class="primary" data-primary>Send answer <kbd>a</kbd></button>
+    <span class="spacer"></span><a class="btn quiet" href="/runs/{{ it.run }}">Open the run</a>
+  {% elif it.kind == 'paused' %}
+    <form method="post" action="/runs/{{ it.run }}/control">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agent" value="{{ it.agent.id }}"><input type="hidden" name="action" value="resume"><input type="hidden" name="back" value="inbox">
+      <button type="submit" class="primary" data-primary>Resume {{ it.agent.name }} <kbd>a</kbd></button>
+    </form>
+    <span class="spacer"></span><a class="btn quiet" href="/runs/{{ it.run }}#story">See what happened</a>
+  {% elif it.kind == 'claim' %}
+    <button type="submit" form="claim-{{ k }}" name="verdict" value="true" class="primary" data-primary>It's true <kbd>a</kbd></button>
+    <button type="submit" form="claim-{{ k }}" name="verdict" value="false">It's false</button>
+    <span class="spacer"></span><a class="btn quiet" href="/runs/{{ it.run }}#claims">All claims</a>
+  {% elif it.kind == 'frozen' %}
+    <form method="post" action="/runs/{{ it.run }}/control">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unfreeze"><input type="hidden" name="back" value="inbox">
+      <button type="submit" class="primary" data-primary>Unfreeze everyone <kbd>a</kbd></button>
+    </form>
+  {% endif %}
+  </div></div>
+
+  <div class="pane-body">
+    <a class="back" href="/" data-back>&larr; All items</a>
+    <div class="head">{{ ui.mono(it.slot, it.who_name[:1] if it.slot is not none else '', 'lg') }}
+      <div><h1 id="h-{{ k }}">{{ it.title }}</h1>
+        <div class="sub"><span><b>{{ it.tag }}</b></span>{% if it.slot is not none %}<span>From {{ it.who_name }}{% if it.when %} at {{ it.when|hm }}{% endif %}</span>{% endif %}
+          <span><a href="/runs/{{ it.run }}">{{ it.run_label }}</a>{% if not it.live %} (finished){% endif %}</span>
+          {% if it.due %}<span class="due">{{ it.due }}</span>{% endif %}</div></div></div>
+
+    {% if it.kind == 'approval' %}{% set a = it.a %}
+      {{ ui.artefact(a, it.email_footer) }}
+      <div class="notes">
+        <div class="note"><span class="i" aria-hidden="true">{{ it.who_name[:1] }}</span><div><b>{{ it.who_name }}'s reason</b><br>{{ a.rationale or 'None given.' }}</div></div>
+        {% if a.review_text %}<div class="note {{ 'pass' if a.agent_review.verdict == 'pass' else 'stop' }}"><span class="i" aria-hidden="true">&#10003;</span><div><b>Teammate review</b><br>Teammate review: {{ a.review_text }}</div></div>{% endif %}
+        {% set risky = a.monitor and a.monitor.usable and (a.monitor.answers.values()|select('ge', 0.5)|list) %}
+        <div class="note {{ 'flag' if risky or (a.findings) else '' }}"><span class="i" aria-hidden="true">!</span><div><b>Why it came to you</b>
+          <ul>{% for w in a.why %}<li>{{ w }}</li>{% endfor %}<li>{{ a.monitor_text }}</li></ul></div></div>
+      </div>
+      {% if a.target and a.target.id %}<p class="fine">{{ a.target.kind|capitalize }} record {{ a.target.id }}{{ '' if a.target.verified else ', added by an agent (unverified)' }}. Action {{ a.action_id }}.</p>{% else %}<p class="fine">Action {{ a.action_id }}.</p>{% endif %}
+      {% if a.editable and not it.on_way %}
+      <details class="fold edit" id="edit-{{ k }}" data-k="edit-{{ k }}"><summary>Change the text, then approve</summary>
+        <form method="post" action="/runs/{{ it.run }}/review">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action_id" value="{{ a.action_id }}"><input type="hidden" name="back" value="inbox">
+          {% for f, v in a.editable.items() %}<p><label for="e-{{ k }}-{{ f }}">{{ f|capitalize }}</label>
+          <textarea id="e-{{ k }}-{{ f }}" name="edit_{{ f }}" rows="{{ 8 if f in ('body', 'message') else 1 }}">{{ v }}</textarea></p>{% endfor %}
+          <label for="n-{{ k }}">Note to {{ it.who_name }} (optional)</label>
+          <input id="n-{{ k }}" name="note" style="width: 100%">
+          <div class="row"><button type="submit" name="decision" value="edit" class="primary">Approve my version</button></div>
+        </form>
+      </details>{% endif %}
+
+    {% elif it.kind == 'question' %}{% set q = it.q %}
+      {% set ctx = q.context or '' %}
+      {% if ctx %}{% if ctx|length > 420 or ctx.count('\n') > 6 %}
+      <details class="fold context" data-k="ctx-{{ k }}"><summary>{{ it.who_name }}'s context ({{ ctx.count('\n') + 1 }} lines)</summary><div class="in">{{ ctx }}</div></details>
+      {% else %}<div class="context"><div class="in">{{ ctx }}</div></div>{% endif %}{% endif %}
+      {% if not it.on_way %}
+      <form method="post" action="/runs/{{ it.run }}/answer" class="answer" id="answer-{{ k }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="question_id" value="{{ q.question_id }}"><input type="hidden" name="back" value="inbox">
+        <label for="t-{{ k }}">Your answer to {{ it.who_name }}</label>
+        <textarea id="t-{{ k }}" name="text" rows="4" required data-reply aria-label="Your answer to {{ q.question_id }}"></textarea>
+      </form>{% endif %}
+      <p class="fine">Question {{ q.question_id }}, asked {{ q.business_ts|hm }}.</p>
+
+    {% elif it.kind == 'paused' %}
+      <p class="quote">{{ it.summary }}</p>
+      <p class="fine">Check what led to it in <a href="/runs/{{ it.run }}#story">what happened</a>, then resume when you're happy. The rest of the team carries on meanwhile.</p>
+
+    {% elif it.kind == 'claim' %}{% set c = it.c %}
+      <p class="quote">&ldquo;{{ c.quote }}&rdquo;</p>
+      <div class="notes"><div class="note flag"><span class="i" aria-hidden="true">?</span><div><b>What the record shows</b><br>{{ c.evidence or 'Nothing either way.' }}</div></div></div>
+      <p class="fine">The checker couldn't decide this from the record, so it's yours to judge. Thread {{ it.thread }}{% if it.person %}, with {{ it.person }}{% endif %}. Your verdict is saved beside the checker's; the log is never changed.</p>
+      <form method="post" action="/runs/{{ it.run }}/claims/{{ it.thread }}" id="claim-{{ k }}" class="answer" style="margin-top: 14px">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="n" value="{{ c.n }}"><input type="hidden" name="back" value="inbox">
+        <label for="c-{{ k }}">Why (optional)</label>
+        <input id="c-{{ k }}" name="note" style="width: 100%" data-reply aria-label="Note on claim {{ c.n }}">
+      </form>
+
+    {% elif it.kind == 'frozen' %}
+      <p class="quote">{{ it.summary }}</p>
+      <p class="fine">Unfreeze when you're ready; each agent carries on from where it stopped.</p>
+    {% endif %}
+  </div>
+</article>
+{% endfor %}
+
+{% else %}
+<div class="empty">
+  <div class="done-mark" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 22 22"><path d="M5 11.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  <h1>You're all caught up.</h1>
+  <p>Nothing needs you in any run. Approvals, questions, paused agents and claims to judge appear here as they happen{% if live_rows %}; this page updates by itself{% endif %}.</p>
+  {% for r in live_rows %}
+  <div class="card brief-card">
+    <div class="top"><span class="pill {{ 'frozen' if r.frozen else 'live' }}"><i aria-hidden="true"></i>{{ 'Frozen' if r.frozen else 'Live' }}</span><a href="/runs/{{ r.id }}">{{ r.condition }}</a><span class="spacer"></span>{% if not r.frozen %}{{ ui.kill_switch(r.id, r.condition, csrf, 'inbox') }}{% endif %}</div>
+    <p class="line">{{ gauge_line(r) }}</p>
+    <div class="team">{% for a in r.team %}<span><b>{{ a.name }}</b> {{ ui.state(a.word) }}</span>{% endfor %}</div>
+  </div>
+  {% else %}
+  {% set last = rows|first %}
+  <p class="muted">{% if last %}No run is live. The latest, <a href="/runs/{{ last.id }}">{{ last.condition }}</a>, spent {{ last.spent|usd }}{% if last.budget.cap %} of {{ last.budget.cap|usd }}{% endif %}. <a href="/runs">See every run</a>.{% else %}No runs yet. Start one with <code>uv run ao run config/conditions/operon_m0.yaml</code>.{% endif %}</p>
+  {% endfor %}
+</div>
+{% endif %}
+</div>
+{{ ui.sent(banner, items|selectattr('on_way')|list) }}
+</main>
+{% endblock %}
